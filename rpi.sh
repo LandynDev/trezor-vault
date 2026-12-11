@@ -1,0 +1,46 @@
+# trezor-vault helper for the btcli computer (bash). It needs btcli 11.3.0.
+# In ~/.bashrc:   VAULT_WALLET=<btcli wallet name>; source ~/trezor-vault/rpi.sh
+# Optional:       VAULTS="1 2 3"  VAULT_NETWORK=finney  VAULT_WALLET_2=<other wallet>  VAULT_BTCLI=btcli
+# One time, per vault N: `btcli multisig add multisig-N …` and `btcli proxy book add --name vault-N …`.
+
+vault-help() {
+  local n=${1:-N}
+  cat <<HELP
+vault-$n <btcli command>   opens the call as vault-$n. It adds these flags for you:
+                          -w multisig-$n --signatory <wallet> --proxy-for vault-$n --no-mev-shield -n ${VAULT_NETWORK:-finney}
+Then, on the Trezor computer: vault approve $n
+
+  Pay TAO          vault-$n wallet transfer --dest <address> --amount <tao>
+  Stake add        vault-$n stake add --hotkey <hotkey> --netuid <netuid> --amount <tao>
+  Stake remove     vault-$n stake remove --hotkey <hotkey> --netuid <netuid> --amount <alpha>
+  Unstake 1 hotkey vault-$n stake remove --hotkey <hotkey> --netuid <netuid> --all
+  Unstake all      vault-$n stake unstake-all --all-hotkeys
+  Stake move       vault-$n stake move --origin-hotkey <hotkey> --dest-hotkey <hotkey> --origin-netuid <netuid> --dest-netuid <netuid> --amount <alpha>
+  Stake transfer   vault-$n stake transfer --dest <coldkey> --hotkey <hotkey> --origin-netuid <netuid> --dest-netuid <netuid> --amount <alpha>
+  Add delegate     vault-$n proxy add --delegate <address> --proxy-type Any --delay 0
+  Any other call   vault-$n call <Pallet.function> --args '<json>'
+
+  Open calls       vault-$n pending
+  Flags of a call  vault-$n stake add --help
+  This text        vault-$n help   (or: vault-help)
+
+Rules: stake calls: approve within a few minutes. Plain "btcli" acts on your own wallet, NOT on the vault.
+HELP
+}
+
+vault_btcli() {
+  local n=$1 wallet_of="VAULT_WALLET_$1"
+  local wallet=${!wallet_of:-$VAULT_WALLET} network=${VAULT_NETWORK:-finney}
+  shift
+  case "${1:-help}" in
+    help | --help | -h) vault-help "$n" ;;
+    pending) ${VAULT_BTCLI:-btcli} multisig pending -w "multisig-$n" -n "$network" "${@:2}" ;;
+    *)
+      [ -n "$wallet" ] || { echo "set VAULT_WALLET (or VAULT_WALLET_$n) to your btcli wallet name" >&2; return 1; }
+      ${VAULT_BTCLI:-btcli} "$@" -w "multisig-$n" --signatory "$wallet" --proxy-for "vault-$n" --no-mev-shield -n "$network"
+      ;;
+  esac
+}
+
+for n in ${VAULTS:-1 2 3}; do eval "vault-$n() { vault_btcli $n \"\$@\"; }"; done
+unset n
