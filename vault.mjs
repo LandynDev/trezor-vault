@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { encodeAddress } from '@polkadot/util-crypto';
 import {
@@ -15,6 +17,8 @@ Daily use, N = vault name in ~/.trezor-vault/vaults.json:
   approve N [--hash <0x…>] [--call <0xhex>]             approve the open call of vault N; shows it in plain words first
   info N                                                vault N balance, delegates, stake and open calls
   check N                                               check the vault N config against the chain
+  guide                                                 open the cheat sheet (handbook.html) in the browser
+  help, --help, -h                                      show this list
 
 Setup and low-level:
   mirror <h160>                                         ss58 mirror of an EVM address
@@ -35,7 +39,7 @@ const { positionals, values: opt } = parseArgs({
     index: { type: 'string' }, signers: { type: 'string' }, threshold: { type: 'string' },
     signer: { type: 'string' }, 'transfer-to': { type: 'string' }, amount: { type: 'string' }, call: { type: 'string' },
     'proxy-for': { type: 'string' }, 'create-vault': { type: 'boolean' },
-    'add-delegate': { type: 'string' }, 'remove-delegate': { type: 'string' },
+    'add-delegate': { type: 'string' }, 'remove-delegate': { type: 'string' }, help: { type: 'boolean', short: 'h' },
   },
 });
 
@@ -94,8 +98,12 @@ const checkAccounts = async (api, { from, signer, controller, call }) => {
   return [...reals].map(([real, delegates]) => ({ real, delegates }));
 };
 
+// Address names from the config. The vault's own accounts keep their labels.
+let savedNames = {};
+
 const labelsOf = ({ vault, controller, signers, signer }) =>
   new Map([
+    ...Object.entries(savedNames).map(([name, address]) => [address, name]),
     ...signers.map((s, i) => [s, s === signer ? 'your Trezor signer' : `signer ${i + 1}`]),
     [controller, 'multisig'],
     ...(vault ? [[vault, 'vault']] : []),
@@ -106,6 +114,46 @@ const labelled = (address, labels) => (labels.has(address) ? `${address} (${labe
 const callLines = (call, labels) =>
   [...callTree(call)].map(({ call: c, depth }) =>
     `${'  '.repeat(depth)}${callName(c)}(${callParts(c, (address) => labelled(address, labels)).args.map((a) => `${a.name}=${a.text}`).join(', ')})`);
+
+const argsOf = (call) => Object.fromEntries(call.meta.args.map(({ name }, i) => [name.toString(), call.args[i]]));
+
+// Plain words for the common calls, from the same decoded arguments as the call lines.
+const PLAIN_WORDS = {
+  'balances.transferKeepAlive': (a, w) => `Transfer ${w.tao(a.value)} to ${w.who(a.dest)}`,
+  'balances.transferAllowDeath': (a, w) => `Transfer ${w.tao(a.value)} to ${w.who(a.dest)}`,
+  'balances.transferAll': (a, w) => `Transfer the WHOLE free balance to ${w.who(a.dest)}`,
+  'subtensorModule.addStake': (a, w) => `Stake ${w.tao(a.amountStaked)} on subnet ${a.netuid}, hotkey ${w.who(a.hotkey)}`,
+  'subtensorModule.addStakeLimit': (a, w) => `Stake ${w.tao(a.amountStaked)} on subnet ${a.netuid}, hotkey ${w.who(a.hotkey)}`,
+  'subtensorModule.removeStake': (a, w) => `Unstake ${w.stake(a.amountUnstaked, a.netuid)} from subnet ${a.netuid}, hotkey ${w.who(a.hotkey)}`,
+  'subtensorModule.removeStakeLimit': (a, w) => `Unstake ${w.stake(a.amountUnstaked, a.netuid)} from subnet ${a.netuid}, hotkey ${w.who(a.hotkey)}`,
+  'subtensorModule.unstakeAll': (a, w) => `Unstake EVERYTHING from hotkey ${w.who(a.hotkey)}, on every subnet`,
+  'subtensorModule.unstakeAllAlpha': (a, w) => `Unstake ALL alpha from hotkey ${w.who(a.hotkey)}, on every subnet`,
+  'subtensorModule.moveStake': (a, w) => `Move ${w.stake(a.alphaAmount, a.originNetuid)} from hotkey ${w.who(a.originHotkey)} on subnet ${a.originNetuid} to hotkey ${w.who(a.destinationHotkey)} on subnet ${a.destinationNetuid}`,
+  'subtensorModule.transferStake': (a, w) => `Give ${w.stake(a.alphaAmount, a.originNetuid)} of stake (hotkey ${w.who(a.hotkey)}, subnet ${a.originNetuid}) to coldkey ${w.who(a.destinationColdkey)} on subnet ${a.destinationNetuid}`,
+  'subtensorModule.swapStake': (a, w) => `Swap ${w.stake(a.alphaAmount, a.originNetuid)} of hotkey ${w.who(a.hotkey)} from subnet ${a.originNetuid} to subnet ${a.destinationNetuid}`,
+  'subtensorModule.swapStakeLimit': (a, w) => `Swap ${w.stake(a.alphaAmount, a.originNetuid)} of hotkey ${w.who(a.hotkey)} from subnet ${a.originNetuid} to subnet ${a.destinationNetuid}`,
+  'proxy.addProxy': (a, w) => `Add delegate ${w.who(a.delegate)} (${a.proxyType.type}, delay ${a.delay}) to the account`,
+  'proxy.removeProxy': (a, w) => `Remove delegate ${w.who(a.delegate)} (${a.proxyType.type}, delay ${a.delay}) from the account`,
+};
+
+// One sentence per call that acts, with the account it runs as. A call with no sentence shows its name.
+const plainLines = (call, { controller, labels }) => {
+  const words = {
+    tao: (rao) => `${raoToTao(rao.toString())} TAO`,
+    stake: (rao, netuid) => `${raoToTao(rao.toString())} ${Number(netuid) === 0 ? 'TAO' : 'alpha'}`,
+    who: (account) => labelled(encodeAddress(account.type === 'Id' ? account.value : account, SS58), labels),
+  };
+  const runsAs = (origin) => (origin ? `As ${labels.get(origin) ?? origin}` : 'As an UNKNOWN account');
+  return [...callTree(call, controller)].filter(({ call: c }) => !callParts(c).calls.length).map(({ call: c, origin }) => {
+    let sentence;
+    try {
+      sentence = PLAIN_WORDS[callName(c)]?.(argsOf(c), words);
+    } catch {
+      // An argument this runtime names or encodes differently: fall back to the call name.
+    }
+    return `${runsAs(origin)}: ${sentence ?? `${callName(c)} (no plain words for this call: read the call lines)`}`;
+  });
+};
 
 const CONTROL_CALLS = ['proxy.addProxy', 'proxy.removeProxy', 'proxy.removeProxies', 'proxy.killPure', 'proxy.killSafePure', 'multisig.cancelAsMulti', 'balances.transferAll', 'balances.transferAllowDeath'];
 // Every coldkey swap call: announce, swap, schedule, dispute, reset, clear.
@@ -124,10 +172,11 @@ const callWarnings = (call, { controller, vault, labels }) => {
   ])];
 };
 
-const pendingLine = async (api, { callHash, op }, labels) => {
+const pendingLine = async (api, { callHash, op }, { controller, labels }) => {
   const call = await findOpenedCall(api, op.when, callHash);
   const head = `- hash ${callHash} opened at ${op.when.height}-${op.when.index} by ${labelled(encodeAddress(op.depositor, SS58), labels)}, ${op.approvals.length} approvals`;
-  return `${head}\n  ${call ? callLines(call, labels).map((line) => line.trim()).join(' > ') : 'call data not found on chain'}`;
+  if (!call) return `${head}\n  call data not found on chain`;
+  return [head, ...plainLines(call, { controller, labels }), callLines(call, labels).map((line) => line.trim()).join(' > ')].join('\n  ');
 };
 
 // Names a module error (pallet.Error) when the runtime knows it.
@@ -285,7 +334,7 @@ const commands = {
       const wanted = opt.hash ? open.filter((p) => p.callHash === opt.hash.toLowerCase()) : open;
       if (wanted.length !== 1) {
         console.log(`multisig ${controller}: ${open.length} pending`);
-        for (const p of open) console.log(await pendingLine(api, p, labels));
+        for (const p of open) console.log(await pendingLine(api, p, { controller, labels }));
         throw new Error(wanted.length ? 'more than one pending call: run again with --hash <0x…>' : `no pending call with hash ${opt.hash}`);
       }
       const [{ callHash, op }] = wanted;
@@ -296,7 +345,10 @@ const commands = {
       const call = api.tx(api.createType('Call', found.toHex()));
       const reals = await checkAccounts(api, { from, signer, controller, call: call.method });
       const [first, ...rest] = callLines(call.method, labels);
+      const opener = `${labelled(encodeAddress(op.depositor, SS58), labels)} at ${op.when.height}-${op.when.index}`;
       const callSummary = [
+        `source     ${opt.call ? '--call' : 'read from the chain'}: its hash equals the pending call hash (opened by ${opener})`,
+        ...plainLines(call.method, { controller, labels }).map((line, i) => `${i ? '          ' : 'does      '} ${line}`),
         `call       ${first}`,
         ...rest.map((line) => `           ${line}`),
         ...callWarnings(call.method, { controller, vault, labels }).map((warning) => `WARNING    ${warning}`),
@@ -324,14 +376,21 @@ const commands = {
       else {
         const held = stakes.filter((s) => s.stake.toString() !== '0');
         console.log(`stake: ${held.length} positions`);
-        for (const s of held) console.log(`- netuid ${s.netuid} hotkey ${encodeAddress(s.hotkey, SS58)}: ${raoToTao(s.stake.toString())} ${Number(s.netuid) === 0 ? 'TAO' : 'alpha'}`);
+        for (const s of held) console.log(`- netuid ${s.netuid} hotkey ${labelled(encodeAddress(s.hotkey, SS58), labels)}: ${raoToTao(s.stake.toString())} ${Number(s.netuid) === 0 ? 'TAO' : 'alpha'}`);
       }
       const open = await pendingCalls(api, controller);
       console.log(`multisig ${controller}: ${open.length} pending`);
-      for (const p of open) console.log(await pendingLine(api, p, labels));
+      for (const p of open) console.log(await pendingLine(api, p, { controller, labels }));
     } finally {
       await api.disconnect();
     }
+  },
+
+  guide: async () => {
+    const page = fileURLToPath(new URL('./handbook.html', import.meta.url));
+    console.log(`cheat sheet: ${page}`);
+    const opener = spawn(process.platform === 'darwin' ? 'open' : 'xdg-open', [page], { stdio: 'ignore', detached: true });
+    await new Promise((done) => opener.once('spawn', () => done(opener.unref())).once('error', () => done(console.log('no browser opener found: open that file by hand'))));
   },
 
   check: async () => {
@@ -379,9 +438,10 @@ commands['config-check'] = commands.check;
 const VAULT_COMMANDS = ['approve', 'info', 'check', 'config-check'];
 
 const [cmd, ...rest] = positionals;
-if (!commands[cmd]) {
+const wantsHelp = opt.help || cmd === 'help' || !cmd;
+if (wantsHelp || !commands[cmd]) {
   console.log(USAGE);
-  process.exit(cmd ? 1 : 0);
+  process.exit(wantsHelp ? 0 : 1);
 }
 if (VAULT_COMMANDS.includes(cmd) && rest.length) {
   const name = rest.shift();
@@ -389,11 +449,14 @@ if (VAULT_COMMANDS.includes(cmd) && rest.length) {
   opt.vault = name;
 }
 if (rest.length && VAULT_COMMANDS.includes(cmd)) throw new Error(`unexpected argument ${rest[0]}\n\n${USAGE}`);
-if (opt.vault)
-  for (const [flag, value] of Object.entries(vaultFlags(loadVault(opt.vault)))) {
+if (opt.vault) {
+  const saved = loadVault(opt.vault);
+  savedNames = saved.names;
+  for (const [flag, value] of Object.entries(vaultFlags(saved))) {
     if (opt[flag] !== undefined && opt[flag] !== value) throw new Error(`--${flag} ${opt[flag]} conflicts with vault "${opt.vault}" (${flag} ${value})`);
     opt[flag] = value;
   }
+}
 opt.net ??= 'main';
 opt.threshold ??= '2';
 opt.index ??= '0';

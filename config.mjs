@@ -30,6 +30,19 @@ const validVault = (v, where) => {
   return { ...v, net: v.net ?? 'main', threshold };
 };
 
+// "names" at the top level: your own labels for addresses, shared by every vault.
+const validNames = (names = {}, where) => {
+  if (!names || typeof names !== 'object' || Array.isArray(names)) throw new Error(`${where}: must be an object of name: address`);
+  for (const [name, address] of Object.entries(names)) {
+    try {
+      ss58Of(address);
+    } catch (e) {
+      throw new Error(`${where}: "${name}" is not a valid ss58 address: ${e.message}`);
+    }
+  }
+  return names;
+};
+
 export const loadVault = (name) => {
   const path = configPath();
   let vaults;
@@ -39,8 +52,9 @@ export const loadVault = (name) => {
     throw new Error(`cannot read vault config ${path}: ${e.message}`);
   }
   if (!vaults || typeof vaults !== 'object' || Array.isArray(vaults)) throw new Error(`vault config ${path} must be a JSON object of vaults`);
-  if (!Object.hasOwn(vaults, name)) throw new Error(`no vault "${name}" in ${path} (found: ${Object.keys(vaults).join(', ') || 'none'})`);
-  return validVault(vaults[name], `vault "${name}" in ${path}`);
+  const { names, ...byName } = vaults;
+  if (!Object.hasOwn(byName, name)) throw new Error(`no vault "${name}" in ${path} (found: ${Object.keys(byName).join(', ') || 'none'})`);
+  return { ...validVault(byName[name], `vault "${name}" in ${path}`), names: validNames(names, `names in ${path}`) };
 };
 
 // The flags that --vault fills.
