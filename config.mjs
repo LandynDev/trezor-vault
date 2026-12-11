@@ -1,7 +1,7 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
-import { ss58Of } from './chain.mjs';
+import { dirname, join } from 'node:path';
+import { multisigAddress, ss58Of } from './chain.mjs';
 
 export const configPath = () => process.env.TREZOR_VAULT_CONFIG || join(homedir(), '.trezor-vault', 'vaults.json');
 
@@ -43,8 +43,7 @@ const validNames = (names = {}, where) => {
   return names;
 };
 
-export const loadVault = (name) => {
-  const path = configPath();
+const readVaults = (path) => {
   let vaults;
   try {
     vaults = JSON.parse(readFileSync(path, 'utf8'));
@@ -52,9 +51,39 @@ export const loadVault = (name) => {
     throw new Error(`cannot read vault config ${path}: ${e.message}`);
   }
   if (!vaults || typeof vaults !== 'object' || Array.isArray(vaults)) throw new Error(`vault config ${path} must be a JSON object of vaults`);
-  const { names, ...byName } = vaults;
+  return vaults;
+};
+
+export const loadVault = (name) => {
+  const path = configPath();
+  const { names, ...byName } = readVaults(path);
   if (!Object.hasOwn(byName, name)) throw new Error(`no vault "${name}" in ${path} (found: ${Object.keys(byName).join(', ') || 'none'})`);
   return { ...validVault(byName[name], `vault "${name}" in ${path}`), names: validNames(names, `names in ${path}`) };
+};
+
+// KEY=value lines of an env file; "export", quotes and comments are ignored.
+const envOf = (path) => Object.fromEntries(readFileSync(path, 'utf8').split('\n')
+  .map((line) => line.match(/^\s*(?:export\s+)?(\w+)=["']?([^"'\s#]*)/))
+  .filter(Boolean)
+  .map(([, key, value]) => [key, value]));
+
+// Adds vault `name` to the config from an env file: H trezor, T signer, R and B the other signers, V vault, M (optional) multisig.
+export const importVault = (name, envPath) => {
+  if (!name || !envPath) throw new Error('usage: vault import N <file.env>');
+  if (name === 'names') throw new Error('"names" is not a vault name');
+  const env = envOf(envPath);
+  const missing = ['H', 'T', 'R', 'B', 'V'].filter((key) => !env[key]);
+  if (missing.length) throw new Error(`${envPath}: no value for ${missing.join(', ')}`);
+  const vault = { trezor: env.H, signer: env.T, signers: [env.R, env.T, env.B], vault: env.V };
+  const { signers, threshold } = validVault(vault, `vault "${name}" from ${envPath}`);
+  const multisig = multisigAddress(signers, threshold);
+  if (env.M && env.M !== multisig) throw new Error(`${envPath}: M is ${env.M} but R, T, B give multisig ${multisig}`);
+  const path = configPath();
+  const vaults = existsSync(path) ? readVaults(path) : {};
+  if (Object.hasOwn(vaults, name)) throw new Error(`vault "${name}" is already in ${path}: remove it there first`);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, `${JSON.stringify({ ...vaults, [name]: vault }, null, 2)}\n`);
+  return { path, multisig, checkedM: Boolean(env.M) };
 };
 
 // The flags that --vault fills.

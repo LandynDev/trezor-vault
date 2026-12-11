@@ -17,6 +17,7 @@ N = vault number (1, 2, 3). Mainnet is the default.
 | Balance, stake, open calls | `vault info N` |
 | Check the setup | `vault check N` (3 lines must say `OK`) |
 | Approve one of many open calls | `vault approve N --hash <0x…>` |
+| Add a vault from an env file (`H`, `T`, `R`, `B`, `V`, `M`) | `vault import 1 v1.env` |
 | All commands | `vault help` |
 | This page in the browser | `vault guide` |
 

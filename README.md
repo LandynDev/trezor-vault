@@ -29,6 +29,7 @@ One-time: `alias vault='node ~/trezor-vault/vault.mjs'` in `~/.bashrc`, and `~/.
 | `vault approve N` | Approve the open call of vault N. The call is read from the chain and shown in plain words first. `--hash <0x…>` picks one of many. `--call <0xhex>` when the call data is not on chain. |
 | `vault info N` | Vault balance, delegates, stake, and open calls |
 | `vault check N` | Check the config against the chain. Exit code is not 0 on any `FAIL`. |
+| `vault import 1 v1.env` | Add vault 1 to the config from an env file (`H` trezor, `T` signer, `R`, `B`, `V` vault; `M` is checked) |
 | `vault help` | List all commands (`--help` and `-h` also work) |
 | `vault guide` | Open the cheat sheet (`handbook.html`) in the browser |
 

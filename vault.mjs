@@ -8,7 +8,7 @@ import {
   findOpenedCall, findPureCreated, mirrorOf, multisigAddress, pendingCalls, proxiesOf, proxyCallData,
   raoToTao, ss58Of, taoToRao,
 } from './chain.mjs';
-import { loadVault, vaultFlags } from './config.mjs';
+import { importVault, loadVault, vaultFlags } from './config.mjs';
 import { send } from './send.mjs';
 
 const USAGE = `usage: vault <command> [--net main|test] (default main)
@@ -17,6 +17,7 @@ Daily use, N = vault name in ~/.trezor-vault/vaults.json:
   approve N [--hash <0x…>] [--call <0xhex>]             approve the open call of vault N; shows it in plain words first
   info N                                                vault N balance, delegates, stake and open calls
   check N                                               check the vault N config against the chain
+  import N <file.env>                                   add vault N to the config from an env file (H, T, R, B, V, M)
   guide                                                 open the cheat sheet (handbook.html) in the browser
   help, --help, -h                                      show this list
 
@@ -434,6 +435,12 @@ const commands = {
   },
 };
 
+commands.import = ([name, envPath]) => {
+  const { path, multisig, checkedM } = importVault(name, envPath);
+  console.log(`vault ${name} added to ${path}`);
+  console.log(`multisig   ${multisig} (${checkedM ? 'equals M' : 'no M in the file: compare it yourself'})`);
+  console.log(`next       vault check ${name}`);
+};
 commands['config-check'] = commands.check;
 const VAULT_COMMANDS = ['approve', 'info', 'check', 'config-check'];
 
