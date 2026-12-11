@@ -29,6 +29,8 @@ One-time: `alias vault='node ~/trezor-vault/vault.mjs'` in `~/.bashrc`, and `~/.
 | `vault approve N` | Approve the open call of vault N. The call is read from the chain and shown in plain words first. `--hash <0x…>` picks one of many. `--call <0xhex>` when the call data is not on chain. |
 | `vault info N` | Vault balance, delegates, stake, and open calls |
 | `vault check N` | Check the config against the chain. Exit code is not 0 on any `FAIL`. |
+| `vault help` | List all commands (`--help` and `-h` also work) |
+| `vault guide` | Open the cheat sheet (`handbook.html`) in the browser |
 
 ### Setup and low-level
 
@@ -50,10 +52,12 @@ One-time: `alias vault='node ~/trezor-vault/vault.mjs'` in `~/.bashrc`, and `~/.
 Config file, one entry per vault:
 
 ```json
-{ "1": { "trezor": "0x…", "signer": "5…", "signers": ["5…", "5…", "5…"], "vault": "5…" } }
+{ "names": { "kraken": "5…" }, "1": { "trezor": "0x…", "signer": "5…", "signers": ["5…", "5…", "5…"], "vault": "5…" } }
 ```
 
-`trezor` is `--from`, `signer` is `--signer`, `vault` is `--proxy-for`. Optional: `threshold` (default 2), `net` (default `main`).
+`trezor` is `--from`, `signer` is `--signer`, `vault` is `--proxy-for`. Optional: `threshold` (default 2), `net` (default `main`), and `names` at the top level: your own names for addresses, shown next to the address by `approve` and `info`. A named address gives no "unknown address" `WARNING`.
+
+On the btcli computer, `rpi.sh` gives `vault-N <btcli command>`: btcli with `-w multisig-N --signatory <wallet> --proxy-for vault-N --no-mev-shield -n finney` added. `vault-N help` prints the recipes in the terminal.
 
 `create-signer`, `sign` and `approve` print a local URL. Open it in a browser with MetaMask, check the summary, then sign on the Trezor.
 
@@ -66,9 +70,9 @@ Config file, one entry per vault:
 | `sign` refuses a proxy with any delegate other than the mirror | Built in |
 | `sign --proxy-for` refuses unless the multisig is an Any, delay 0 delegate of the pure proxy. It warns on any extra delegate. | Every delegate can move the funds |
 | `sign` and `approve` fail if the multisig call, a proxied call, or a batch item inside it returns an error | A failed inner call still reports `MultisigExecuted Ok` |
-| `approve` runs the same checks as `sign`. It takes the call only if its hash equals the pending hash. | The Trezor signs blind: the terminal summary is the only check |
+| `approve` runs the same checks as `sign`. It takes the call only if its hash equals the pending hash, and prints the `source` of the call. | The Trezor signs blind: the terminal summary is the only check |
 | `approve` prints `WARNING` when the call does not run as the configured vault, changes delegates, cancels a multisig call, moves a whole balance, or names an address with no label | These calls can move or lock the funds |
 | `sign` and `approve` check every `proxy.proxy` at every depth of the call: the account that runs it must be an Any, delay 0 delegate of its `real` | A proxied call can hide inside a batch |
 | `sign` and `approve` refuse `proxy.killPure`, `proxy.removeProxies` as a proxied account, and any set of `removeProxy` calls that leaves it no Any, delay 0 delegate | The funds of a pure proxy with no delegate are lost |
-| `approve` prints every argument in full and labels every account id inside lists and structures | A cut argument could hide an address |
+| `approve` prints the common calls in plain words (`does`), then every argument in full, and labels every account id inside lists and structures | A cut argument could hide an address |
 | The mined EVM tx must match the job: from, to, data, chain, value 0 | Built in |

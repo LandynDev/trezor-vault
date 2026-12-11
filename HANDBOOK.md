@@ -6,7 +6,7 @@ N = vault number (1, 2, 3). Mainnet is the default.
 
 | Step | Where | Type |
 | --- | --- | --- |
-| 1. Open | btcli computer | `v1 <btcli command>` (see the table below) |
+| 1. Open | btcli computer | `vault-1 <btcli command>` (see the table below) |
 | 2. Approve | Trezor computer | `vault approve 1`, read the summary, sign on the Trezor |
 
 ## Trezor computer commands
@@ -17,30 +17,37 @@ N = vault number (1, 2, 3). Mainnet is the default.
 | Balance, stake, open calls | `vault info N` |
 | Check the setup | `vault check N` (3 lines must say `OK`) |
 | Approve one of many open calls | `vault approve N --hash <0x…>` |
+| All commands | `vault help` |
+| This page in the browser | `vault guide` |
 
 ## btcli computer commands (step 1)
 
 | Do | Type |
 | --- | --- |
-| Pay TAO | `v1 wallet transfer --dest <address> --amount <tao>` |
-| Stake add | `v1 stake add --hotkey <hotkey> --netuid <netuid> --amount <tao>` |
-| Stake remove | `v1 stake remove --hotkey <hotkey> --netuid <netuid> --amount <alpha>` |
-| Unstake all from one hotkey | `v1 stake remove --hotkey <hotkey> --netuid <netuid> --all` |
-| Unstake everything | `v1 stake unstake-all --all-hotkeys` |
-| Stake move | `v1 stake move --origin-hotkey <hotkey> --dest-hotkey <hotkey> --origin-netuid <netuid> --dest-netuid <netuid> --amount <alpha>` |
-| Stake transfer to another coldkey | `v1 stake transfer --dest <coldkey> --hotkey <hotkey> --origin-netuid <netuid> --dest-netuid <netuid> --amount <alpha>` |
-| List open calls | `btcli multisig pending -w multisig-1 -n finney` |
+| Pay TAO | `vault-1 wallet transfer --dest <address> --amount <tao>` |
+| Stake add | `vault-1 stake add --hotkey <hotkey> --netuid <netuid> --amount <tao>` |
+| Stake remove | `vault-1 stake remove --hotkey <hotkey> --netuid <netuid> --amount <alpha>` |
+| Unstake all from one hotkey | `vault-1 stake remove --hotkey <hotkey> --netuid <netuid> --all` |
+| Unstake everything | `vault-1 stake unstake-all --all-hotkeys` |
+| Stake move | `vault-1 stake move --origin-hotkey <hotkey> --dest-hotkey <hotkey> --origin-netuid <netuid> --dest-netuid <netuid> --amount <alpha>` |
+| Stake transfer to another coldkey | `vault-1 stake transfer --dest <coldkey> --hotkey <hotkey> --origin-netuid <netuid> --dest-netuid <netuid> --amount <alpha>` |
+| Any other btcli command | `vault-1 <command>` |
+| List open calls | `vault-1 pending` |
+| This list in the terminal | `vault-1 help` |
+| Flags of one command | `vault-1 stake add --help` |
 
-Use `v2` or `v3` for the other vaults. For a stake call, approve within a few minutes. If the price moves, the call fails, nothing moves, and you open it again. For stake transfer, keep both netuids the same: a move to another subnet has no price limit.
+`vault-1` is btcli with the vault flags added: `-w multisig-1 --signatory <btcli wallet> --proxy-for vault-1 --no-mev-shield -n finney`. Use `vault-2` or `vault-3` for the other vaults. Plain `btcli` acts on your own wallet, not on the vault. For a stake call, approve within a few minutes. If the price moves, the call fails, nothing moves, and you open it again. For stake transfer, keep both netuids the same: a move to another subnet has no price limit.
 
 ## Before you sign: check the summary
 
 | Line | Must be |
 | --- | --- |
 | `call hash` | Same as the hash that btcli printed |
+| `source` | `read from the chain`. The tool read the call that btcli opened and checked its hash. You sign these same bytes. |
+| `does` | Your action in plain words, for example `As vault: Transfer 1.500000000 TAO to 5… (kraken)` |
 | `call` | `proxy.proxy(real=… (vault), …)`, then your action |
 | Amounts and addresses | What you expect, every character |
-| `WARNING` | Stop if you did not expect it. Any address with no label gives one. |
+| `WARNING` | Stop if you did not expect it. Any address with no label or name gives one. |
 | `action` | `EXECUTE` |
 
 After you sign, the output must show `"result":"Ok"`.
@@ -55,6 +62,7 @@ After you sign, the output must show `"result":"Ok"`.
 
 ```json
 {
+  "names": { "kraken": "<address>", "my-validator": "<hotkey>" },
   "1": {
     "trezor": "<Trezor 0x address>",
     "signer": "<trezor signer 1>",
@@ -64,6 +72,8 @@ After you sign, the output must show `"result":"Ok"`.
 }
 ```
 
+`names` is optional: your own names for addresses you use often. The summary shows the name next to the address. An address with no name gives a `WARNING`.
+
 4. Add to `~/.bashrc`: `alias vault='node ~/trezor-vault/vault.mjs'`. Open a new terminal.
 5. `vault check 1`, `vault check 2`, `vault check 3`.
 
@@ -71,11 +81,14 @@ After you sign, the output must show `"result":"Ok"`.
 
 1. Save each multisig: `btcli multisig add multisig-1 --threshold 2 --signatories <btcli wallet>,<trezor signer 1>,<backup signer 1>`
 2. Save each vault: `btcli proxy book add --name vault-1 --address <vault-1> --spawner multisig-1 --proxy-type Any --delay 0 --index 0 --height <h> --ext-index <e>` (`<h>` and `<e>` were printed when you created vault-1).
-3. Add one line per vault to `~/.bashrc`, then open a new terminal:
+3. Copy `rpi.sh` from this repo to the btcli computer. Add to `~/.bashrc`, then open a new terminal:
 
 ```
-v1() { btcli "$@" -w multisig-1 --signatory <btcli wallet 1> --proxy-for vault-1 --no-mev-shield -n finney; }
+VAULT_WALLET=<btcli wallet>
+source ~/rpi.sh
 ```
+
+This gives the commands `vault-1`, `vault-2`, `vault-3` and `vault-help`. If a vault uses another btcli wallet, add `VAULT_WALLET_2=<btcli wallet 2>`.
 
 `--no-mev-shield` is required. Without it, the Trezor computer cannot read the call.
 
@@ -95,8 +108,8 @@ If btcli says `SignatoriesOutOfOrder`, swap the 2 addresses.
 
 Add the new one first. Remove the old one second. The tool refuses to remove the last delegate.
 
-1. btcli computer: `v1 proxy add --delegate <new> --proxy-type Any --delay 0`. Trezor computer: `vault approve 1`. The `WARNING` is expected.
-2. btcli computer: `v1 proxy remove --delegate <old> --proxy-type Any --delay 0`. Trezor computer: `vault approve 1`.
+1. btcli computer: `vault-1 proxy add --delegate <new> --proxy-type Any --delay 0`. Trezor computer: `vault approve 1`. The `WARNING` is expected.
+2. btcli computer: `vault-1 proxy remove --delegate <old> --proxy-type Any --delay 0`. Trezor computer: `vault approve 1`.
 3. Trezor computer: `vault check 1` shows 3 `OK`.
 
 ## Errors
@@ -105,7 +118,7 @@ Add the new one first. Remove the old one second. The tool refuses to remove the
 | --- | --- |
 | `no pending calls` | Nothing is open. Check `vault info N`. |
 | `more than one pending call` | `vault approve N --hash <0x…>` |
-| `call data … not found on chain` | btcli opened it without `--no-mev-shield`. Cancel it and open it again with `v1`. |
+| `call data … not found on chain` | btcli opened it without `--no-mev-shield`. Cancel it and open it again with `vault-1`. |
 | `approved, NOT executed` | One more signer must approve |
 | `inner call FAILED: …SlippageTooHigh` | Price moved. Nothing moved. Open it again and approve faster. |
 | `inner call FAILED: …` | The call failed, so nothing moved. Read the error name. |
