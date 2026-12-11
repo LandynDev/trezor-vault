@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { multisigAddress, ss58Of } from './chain.mjs';
@@ -30,10 +30,13 @@ const validVault = (v, where) => {
   return { ...v, net: v.net ?? 'main', threshold };
 };
 
+const BUILT_IN_LABEL = /^\s*(vault|multisig|your trezor signer|signer \d+)\s*$/i;
+
 // "names" at the top level: your own labels for addresses, shared by every vault.
 const validNames = (names = {}, where) => {
   if (!names || typeof names !== 'object' || Array.isArray(names)) throw new Error(`${where}: must be an object of name: address`);
   for (const [name, address] of Object.entries(names)) {
+    if (BUILT_IN_LABEL.test(name)) throw new Error(`${where}: "${name}" is a label the tool uses itself: choose a different name`);
     try {
       ss58Of(address);
     } catch (e) {
@@ -62,19 +65,24 @@ export const loadVault = (name) => {
 };
 
 // KEY=value lines of an env file; "export", quotes and comments are ignored.
-const envOf = (path) => Object.fromEntries(readFileSync(path, 'utf8').split('\n')
-  .map((line) => line.match(/^\s*(?:export\s+)?(\w+)=["']?([^"'\s#]*)/))
-  .filter(Boolean)
-  .map(([, key, value]) => [key, value]));
+const envOf = (path) => {
+  const env = {};
+  for (const line of readFileSync(path, 'utf8').split('\n')) {
+    const [, key, value] = line.match(/^\s*(?:export\s+)?(\w+)\s*=\s*["']?([^"'\s#]*)/) ?? [];
+    if (key && Object.hasOwn(env, key)) throw new Error(`${path}: ${key} is set more than once`);
+    if (key) env[key] = value;
+  }
+  return env;
+};
 
 // Adds vault `name` to the config from an env file: H trezor, T signer, R and B the other signers, V vault, M (optional) multisig.
-export const importVault = (name, envPath) => {
+export const importVault = (name, envPath, net) => {
   if (!name || !envPath) throw new Error('usage: vault import N <file.env>');
   if (name === 'names') throw new Error('"names" is not a vault name');
   const env = envOf(envPath);
   const missing = ['H', 'T', 'R', 'B', 'V'].filter((key) => !env[key]);
   if (missing.length) throw new Error(`${envPath}: no value for ${missing.join(', ')}`);
-  const vault = { trezor: env.H, signer: env.T, signers: [env.R, env.T, env.B], vault: env.V };
+  const vault = { ...(net === 'test' && { net }), trezor: env.H, signer: env.T, signers: [env.R, env.T, env.B], vault: env.V };
   const { signers, threshold } = validVault(vault, `vault "${name}" from ${envPath}`);
   const multisig = multisigAddress(signers, threshold);
   if (env.M && env.M !== multisig) throw new Error(`${envPath}: M is ${env.M} but R, T, B give multisig ${multisig}`);
@@ -82,7 +90,9 @@ export const importVault = (name, envPath) => {
   const vaults = existsSync(path) ? readVaults(path) : {};
   if (Object.hasOwn(vaults, name)) throw new Error(`vault "${name}" is already in ${path}: remove it there first`);
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, `${JSON.stringify({ ...vaults, [name]: vault }, null, 2)}\n`);
+  // Write a new file, then swap it in: a crash cannot leave half a config.
+  writeFileSync(`${path}.tmp`, `${JSON.stringify({ ...vaults, [name]: vault }, null, 2)}\n`);
+  renameSync(`${path}.tmp`, path);
   return { path, multisig, checkedM: Boolean(env.M) };
 };
 

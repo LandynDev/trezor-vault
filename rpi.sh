@@ -6,7 +6,7 @@
 vault-help() {
   local n=${1:-N}
   cat <<HELP
-vault-$n <btcli command>   opens the call as vault-$n. It adds these flags for you:
+vault-$n <btcli command>   opens the call as vault-$n (commands that sign only). It adds these flags for you:
                           -w multisig-$n --signatory <wallet> --proxy-for vault-$n --no-mev-shield -n ${VAULT_NETWORK:-finney}
 Then, on the Trezor computer: vault approve $n
 
@@ -20,6 +20,7 @@ Then, on the Trezor computer: vault approve $n
   Add delegate     vault-$n proxy add --delegate <address> --proxy-type Any --delay 0
   Any other call   vault-$n call <Pallet.function> --args '<json>'
 
+  Read commands    plain btcli, for example: btcli stake list --coldkey vault-$n
   Open calls       vault-$n pending
   Flags of a call  vault-$n stake add --help
   This text        vault-$n help   (or: vault-help)
@@ -30,13 +31,19 @@ HELP
 
 vault_btcli() {
   local n=$1 wallet_of="VAULT_WALLET_$1"
-  local wallet=${!wallet_of:-$VAULT_WALLET} network=${VAULT_NETWORK:-finney}
+  local wallet=${!wallet_of:-${VAULT_WALLET:-}} network=${VAULT_NETWORK:-finney}
   shift
   case "${1:-help}" in
     help | --help | -h) vault-help "$n" ;;
     pending) ${VAULT_BTCLI:-btcli} multisig pending -w "multisig-$n" -n "$network" "${@:2}" ;;
     *)
       [ -n "$wallet" ] || { echo "set VAULT_WALLET (or VAULT_WALLET_$n) to your btcli wallet name" >&2; return 1; }
+      local arg
+      for arg in "$@"; do
+        case "$arg" in -n | --network | -w | --wallet | --wallet-name | --signatory | --proxy-for | --mev-shield)
+          echo "vault-$n sets $arg itself: remove it (network: VAULT_NETWORK, wallet: VAULT_WALLET_$n)" >&2; return 1 ;;
+        esac
+      done
       ${VAULT_BTCLI:-btcli} "$@" -w "multisig-$n" --signatory "$wallet" --proxy-for "vault-$n" --no-mev-shield -n "$network"
       ;;
   esac

@@ -124,15 +124,15 @@ const PLAIN_WORDS = {
   'balances.transferAllowDeath': (a, w) => `Transfer ${w.tao(a.value)} to ${w.who(a.dest)}`,
   'balances.transferAll': (a, w) => `Transfer the WHOLE free balance to ${w.who(a.dest)}`,
   'subtensorModule.addStake': (a, w) => `Stake ${w.tao(a.amountStaked)} on subnet ${a.netuid}, hotkey ${w.who(a.hotkey)}`,
-  'subtensorModule.addStakeLimit': (a, w) => `Stake ${w.tao(a.amountStaked)} on subnet ${a.netuid}, hotkey ${w.who(a.hotkey)}`,
+  'subtensorModule.addStakeLimit': (a, w) => `Stake ${w.tao(a.amountStaked)} on subnet ${a.netuid}, hotkey ${w.who(a.hotkey)} ${w.limit(a)}`,
   'subtensorModule.removeStake': (a, w) => `Unstake ${w.stake(a.amountUnstaked, a.netuid)} from subnet ${a.netuid}, hotkey ${w.who(a.hotkey)}`,
-  'subtensorModule.removeStakeLimit': (a, w) => `Unstake ${w.stake(a.amountUnstaked, a.netuid)} from subnet ${a.netuid}, hotkey ${w.who(a.hotkey)}`,
+  'subtensorModule.removeStakeLimit': (a, w) => `Unstake ${w.stake(a.amountUnstaked, a.netuid)} from subnet ${a.netuid}, hotkey ${w.who(a.hotkey)} ${w.limit(a)}`,
   'subtensorModule.unstakeAll': (a, w) => `Unstake EVERYTHING from hotkey ${w.who(a.hotkey)}, on every subnet`,
-  'subtensorModule.unstakeAllAlpha': (a, w) => `Unstake ALL alpha from hotkey ${w.who(a.hotkey)}, on every subnet`,
+  'subtensorModule.unstakeAllAlpha': (a, w) => `Unstake ALL alpha from hotkey ${w.who(a.hotkey)}, on every subnet, and stake it on root (subnet 0)`,
   'subtensorModule.moveStake': (a, w) => `Move ${w.stake(a.alphaAmount, a.originNetuid)} from hotkey ${w.who(a.originHotkey)} on subnet ${a.originNetuid} to hotkey ${w.who(a.destinationHotkey)} on subnet ${a.destinationNetuid}`,
   'subtensorModule.transferStake': (a, w) => `Give ${w.stake(a.alphaAmount, a.originNetuid)} of stake (hotkey ${w.who(a.hotkey)}, subnet ${a.originNetuid}) to coldkey ${w.who(a.destinationColdkey)} on subnet ${a.destinationNetuid}`,
   'subtensorModule.swapStake': (a, w) => `Swap ${w.stake(a.alphaAmount, a.originNetuid)} of hotkey ${w.who(a.hotkey)} from subnet ${a.originNetuid} to subnet ${a.destinationNetuid}`,
-  'subtensorModule.swapStakeLimit': (a, w) => `Swap ${w.stake(a.alphaAmount, a.originNetuid)} of hotkey ${w.who(a.hotkey)} from subnet ${a.originNetuid} to subnet ${a.destinationNetuid}`,
+  'subtensorModule.swapStakeLimit': (a, w) => `Swap ${w.stake(a.alphaAmount, a.originNetuid)} of hotkey ${w.who(a.hotkey)} from subnet ${a.originNetuid} to subnet ${a.destinationNetuid} ${w.limit(a)}`,
   'proxy.addProxy': (a, w) => `Add delegate ${w.who(a.delegate)} (${a.proxyType.type}, delay ${a.delay}) to the account`,
   'proxy.removeProxy': (a, w) => `Remove delegate ${w.who(a.delegate)} (${a.proxyType.type}, delay ${a.delay}) from the account`,
 };
@@ -142,6 +142,7 @@ const plainLines = (call, { controller, labels }) => {
   const words = {
     tao: (rao) => `${raoToTao(rao.toString())} TAO`,
     stake: (rao, netuid) => `${raoToTao(rao.toString())} ${Number(netuid) === 0 ? 'TAO' : 'alpha'}`,
+    limit: (a) => `(limit price ${a.limitPrice.toString()} rao, partial fill ${a.allowPartial.isTrue ? 'allowed' : 'NOT allowed'})`,
     who: (account) => labelled(encodeAddress(account.type === 'Id' ? account.value : account, SS58), labels),
   };
   const runsAs = (origin) => (origin ? `As ${labels.get(origin) ?? origin}` : 'As an UNKNOWN account');
@@ -435,8 +436,9 @@ const commands = {
   },
 };
 
-commands.import = ([name, envPath]) => {
-  const { path, multisig, checkedM } = importVault(name, envPath);
+commands.import = ([name, envPath, ...extra]) => {
+  if (extra.length) throw new Error(`unexpected argument ${extra[0]}\n\n${USAGE}`);
+  const { path, multisig, checkedM } = importVault(name, envPath, opt.net);
   console.log(`vault ${name} added to ${path}`);
   console.log(`multisig   ${multisig} (${checkedM ? 'equals M' : 'no M in the file: compare it yourself'})`);
   console.log(`next       vault check ${name}`);
