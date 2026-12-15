@@ -29,7 +29,7 @@ N = vault number (1, 2, 3). Mainnet is the default.
 | Stake add | `vault-1 stake add --hotkey <hotkey> --netuid <netuid> --amount <tao>` |
 | Stake remove | `vault-1 stake remove --hotkey <hotkey> --netuid <netuid> --amount <alpha>` |
 | Unstake all from one hotkey | `vault-1 stake remove --hotkey <hotkey> --netuid <netuid> --all` |
-| Unstake everything | `vault-1 stake unstake-all --all-hotkeys` |
+| Unstake everything. One call covers at most 16 subnets per hotkey: look at `vault info 1` after it, and repeat if stake is left. | `vault-1 stake unstake-all --all-hotkeys` |
 | Stake move | `vault-1 stake move --origin-hotkey <hotkey> --dest-hotkey <hotkey> --origin-netuid <netuid> --dest-netuid <netuid> --amount <alpha>` |
 | Stake transfer to another coldkey | `vault-1 stake transfer --dest <coldkey> --hotkey <hotkey> --origin-netuid <netuid> --dest-netuid <netuid> --amount <alpha>` |
 | Any other btcli command that signs (not `evm`, `weights`, `axon`) | `vault-1 <command>` |
@@ -127,7 +127,7 @@ vault import 2 ~/v2.env
 vault import 3 ~/v3.env
 ```
 
-Each import must say `equals M`. Compare `V` with your papers. If btcli says `already exists`, the name is saved. To save it again: `btcli multisig remove multisig-1`, then import.
+Each import must say `equals M`. Compare `V` with your papers. If btcli says `multisig-1 already exists`, the import stopped and saved nothing. Run `btcli multisig remove multisig-1` (a local name, not the multisig on chain), then import again.
 
 5. `vault help` shows the commands. `vault-1 pending` must run with no error.
 
