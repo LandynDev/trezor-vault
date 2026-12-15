@@ -194,7 +194,7 @@ The new multisig removes the old one. This proves that the new one works before 
 | --- | --- |
 | `no pending calls` | Nothing is open. Check `vault info N`. |
 | `more than one pending call` | `vault approve N --hash <0x…>` |
-| `call data … not found on chain` | Opened without `--no-mev-shield`, opened too long ago, or opened by a Trezor signer. The account that opened it must cancel it. Then open it again with `vault-1`. This tool cannot cancel a call that the Trezor opened with `vault sign`: its deposit comes back when the call runs. |
+| `call data … not found on chain` | Opened without `--no-mev-shield`, opened too long ago, or opened by a Trezor signer. If the btcli wallet opened it: cancel it, then open it again with `vault-1`. If the Trezor opened it with `vault sign`: this tool cannot cancel it. It cannot run without a second approval, but its deposit stays locked. |
 | `approved, NOT executed` | One more signer must approve |
 | `inner call FAILED: …SlippageTooHigh` | The price moved, so this trade did not run. One trade: open it again and approve faster. A batch: see the next row. |
 | `inner call FAILED: …` | This call did not run. But in a batch, the calls before or after it can be done. Look at the vault on a block explorer before you open it again. |
@@ -203,7 +203,7 @@ The new multisig removes the old one. This proves that the new one works before 
 | `refusing: this tool cannot read the call with number …` | Only transfers, stake calls, delegate changes and batches of these can be signed. There is no way around this: only the node could say what another call does, and a node can lie. To add a call, add its layout to `pinned.mjs` from the chain source. |
 | `refusing: … cannot remove itself` | See "Replace a vault delegate". |
 | `refusing: the node describes … differently` | Do not sign. The node lies, or a runtime upgrade changed the call and this tool needs an update. |
-| `evm tx reverted` | Nothing moved. Often the mirror needs TAO for fees (`vault check N` shows it), or the call was already approved or cancelled (`vault info N`). |
+| `evm tx reverted` | The node says that nothing moved. Check on a block explorer before you sign again. Often the mirror needs TAO for fees (`vault check N` shows it), or the call was already approved or cancelled (`vault info N`). |
 | `The Trezor SIGNED and the transaction was sent` | The action can be done, also when an error is shown above it. Look at the vault on a block explorer before you open or sign it again. |
 | `vault "1" is already in …` | The vault is already in the config. To replace it, delete its entry in `~/.trezor-vault/vaults.json`, then import again. |
 | `refusing: the node gives … as the new account` | Do not use that address and send nothing to it. The node lies. |
