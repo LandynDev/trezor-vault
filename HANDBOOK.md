@@ -57,6 +57,7 @@ N = vault number (1, 2, 3). Mainnet is the default.
 | `not a call this tool knows` | The tool cannot check this call itself. It can move funds. Sign only if you opened exactly this call. |
 | `ONE key controls that account` | The funds go to one signer, not to the multisig. |
 | `no price limit` | The stake trades at any price. Normal for `unstake-all` and for a move to another subnet. |
+| `price limit … worse than the price now` | The limit does not protect you. Normal only if the price moved after you opened the call. |
 | `changes who controls the account` | Normal only when you replace a delegate. |
 
 After you sign, the output must show `"result":"Ok"`.
@@ -173,5 +174,6 @@ Add the new one first. Remove the old one second. The tool refuses to remove the
 | `inner call FAILED: …` | The call failed, so nothing moved. Read the error name. |
 | `utility.BatchInterrupted` / `ItemFailed` | Part of a batch ran. Check `vault info N`. |
 | `must have exactly one proxy`, `is not an Any, delay 0 delegate`, `check FAILED` | Stop. Do not sign. Compare the addresses with your papers. |
+| `refusing: a batch holds a call that this tool does not know` | Open that call alone, not in a batch. |
 | `refusing: the node describes … differently` | Do not sign. The node lies, or a runtime upgrade changed the call and this tool needs an update. |
 | `evm tx reverted` | The mirror needs TAO for fees (`vault check N` shows it) |

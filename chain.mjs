@@ -1,8 +1,8 @@
 import { ApiPromise, WsProvider } from '@polkadot/api';
 import { u8aConcat, u8aToHex, stringToU8a, hexToU8a } from '@polkadot/util';
-import { blake2AsU8a, createKeyMulti, decodeAddress, encodeAddress, sortAddresses } from '@polkadot/util-crypto';
+import { blake2AsHex, blake2AsU8a, createKeyMulti, decodeAddress, encodeAddress, sortAddresses } from '@polkadot/util-crypto';
 import { Interface } from 'ethers';
-import { assertAsMulti } from './pinned.mjs';
+import { encodeAsMulti, proxyTypeOf } from './pinned.mjs';
 
 export const NETWORKS = {
   test: { ws: 'wss://test.finney.opentensor.ai:443', rpc: 'https://test.chain.opentensor.ai', chainId: 945 },
@@ -59,7 +59,7 @@ export const proxiesOf = async (api, account) => {
   const [proxies] = await api.query.proxy.proxies(account);
   return proxies.map((p) => ({
     delegate: encodeAddress(p.delegate, SS58),
-    type: p.proxyType.toString(),
+    type: proxyTypeOf(p.proxyType.index),
     delay: p.delay.toNumber(),
     isAny: p.proxyType.index === PROXY_TYPE_ANY && p.delay.isZero(),
   }));
@@ -73,22 +73,26 @@ export const pendingMultisig = async (api, multisig, callHash) => {
   return entry.isSome ? entry.unwrap() : null;
 };
 
+export const hashOf = (bytes) => blake2AsHex(bytes, 256);
+
 // Builds as_multi for `signer`: opens when nothing is pending, else approves (and executes at threshold).
-export const buildAsMulti = async (api, { signers, threshold, signer, call }) => {
+export const buildAsMulti = async (api, { signers, threshold, signer, bytes }) => {
   const multisig = multisigAddress(signers, threshold);
-  const callHash = call.method.hash.toHex();
+  const callHash = hashOf(bytes);
   const pending = await pendingMultisig(api, multisig, callHash);
   if (pending && pending.approvals.some((a) => a.eq(decodeAddress(signer))))
     throw new Error(`${signer} already approved ${callHash}`);
-  const { weight } = await call.paymentInfo(multisig);
-  const timepoint = pending ? { height: pending.when.height, index: pending.when.index } : null;
-  const asMulti = api.tx.multisig.asMulti(threshold, otherSignatories(signers, signer), timepoint, call.method, weight);
-  assertAsMulti(asMulti.method, { threshold, others: otherSignatories(signers, signer), when: timepoint, call: call.method, callHash, weight });
-  return { callHash, pending, asMulti };
+  const call = api.tx(api.createType('Call', bytes));
+  const info = await call.paymentInfo(multisig);
+  const weight = { refTime: info.weight.refTime.toBn(), proofSize: info.weight.proofSize.toBn() };
+  const when = pending ? { height: pending.when.height.toNumber(), index: pending.when.index.toNumber() } : null;
+  const others = otherSignatories(signers, signer);
+  const node = api.tx.multisig.asMulti(threshold, others, when, call.method, weight).method.toU8a();
+  return { callHash, pending, asMulti: encodeAsMulti({ threshold, others, when, bytes, weight, node }) };
 };
 
-export const proxyCallData = (real, call) =>
-  proxyAbi.encodeFunctionData('proxyCall', [toBytes32(real), [], Array.from(call.method.toU8a())]);
+export const proxyCallData = (real, bytes) =>
+  proxyAbi.encodeFunctionData('proxyCall', [toBytes32(real), [], Array.from(bytes)]);
 
 export const createPureProxyData = (index) =>
   proxyAbi.encodeFunctionData('createPureProxy', [PROXY_TYPE_ANY, 0, index]);
@@ -167,22 +171,13 @@ export const callParts = (call, label = (address) => address) => {
 
 export const callName = (call) => `${call.section}.${call.method}`;
 
-// The account a proxy.proxy call runs its inner call as; null when it is not a plain account id.
-const realOf = (call) => (call.args[0].type === 'Id' ? encodeAddress(call.args[0].value, SS58) : null);
-
-const KEEPS_ORIGIN = ['utility.batch', 'utility.batchAll', 'utility.forceBatch'];
-
-// The call, then every call nested in it, each with its depth and the account it runs as.
-// origin is null when this tool cannot tell. real is set on proxy.proxy only.
-export function* callTree(call, origin = null, depth = 0) {
-  const isProxy = callName(call) === 'proxy.proxy';
-  const real = isProxy ? realOf(call) : undefined;
-  yield { call, origin, depth, real };
-  const inner = isProxy ? real : KEEPS_ORIGIN.includes(callName(call)) ? origin : null;
-  for (const child of callParts(call).calls) yield* callTree(child, inner, depth + 1);
+// The call as the node reads it, then every call nested in it, each with its depth.
+export function* callTree(call, depth = 0) {
+  yield { call, depth };
+  for (const child of callParts(call).calls) yield* callTree(child, depth + 1);
 }
 
-// The pending entry stores only the call hash; the opener's as_multi extrinsic carries the full call.
+// The pending entry stores only the call hash; the opener's as_multi extrinsic carries the full call. Returns its bytes.
 export const findOpenedCall = async (api, when, callHash) => {
   let block;
   try {
@@ -192,11 +187,9 @@ export const findOpenedCall = async (api, when, callHash) => {
   }
   const opener = block.extrinsics[when.index.toNumber()];
   for (const { call } of opener ? callTree(opener.method) : [])
-    if (api.tx.multisig.asMulti.is(call) && call.args[3].hash.toHex() === callHash) return call.args[3];
+    if (api.tx.multisig.asMulti.is(call) && hashOf(call.args[3].toU8a()) === callHash) return call.args[3].toU8a();
   return null;
 };
 
 // Text from the node must not move the cursor, hide text or start a new line.
 export const oneLine = (text) => text.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, '?');
-
-export const describeCall = (call) => JSON.stringify(call.method.toHuman(), null, 2);

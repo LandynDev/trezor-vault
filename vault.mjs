@@ -2,14 +2,15 @@
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { hexToU8a } from '@polkadot/util';
 import { encodeAddress } from '@polkadot/util-crypto';
 import {
-  PROXY_PRECOMPILE, PROXY_TYPE_ANY, SS58, buildAsMulti, callName, callParts, callTree, connect, createPureProxyData, describeCall,
-  findOpenedCall, findPureCreated, mirrorOf, multisigAddress, oneLine, pendingCalls, proxiesOf, proxyCallData,
+  PROXY_PRECOMPILE, PROXY_TYPE_ANY, SS58, buildAsMulti, callName, callParts, callTree, connect, createPureProxyData,
+  findOpenedCall, findPureCreated, hashOf, mirrorOf, multisigAddress, oneLine, pendingCalls, proxiesOf, proxyCallData,
   raoToTao, ss58Of, taoToRao,
 } from './chain.mjs';
 import { importVault, loadVault, vaultFlags } from './config.mjs';
-import { unpinnedCalls } from './pinned.mjs';
+import { decodeCall } from './pinned.mjs';
 import { send } from './send.mjs';
 
 const USAGE = `usage: vault <command> [--net main|test] (default main)
@@ -69,27 +70,28 @@ const assertAnyDelegate = async (api, real, delegate) => {
   if (!ok) throw new Error(`${real} must have exactly one proxy: ${delegate} (Any, delay 0). Found: ${proxies.map(delegateLine).join(', ') || 'none'}`);
 };
 
+// Calls that destroy a pure proxy, whose funds are then lost forever.
+const DESTROYS = /^proxy\.kill/i;
+
 // Checks every account the call depends on, at every depth. Returns each proxied account with its delegates.
-const checkAccounts = async (api, { from, signer, controller, call }) => {
+const checkAccounts = async (api, { from, signer, controller, calls }) => {
   await assertAnyDelegate(api, signer, mirrorOf(from));
   const holdsAny = (delegates, who) => delegates.some((p) => p.isAny && p.delegate === who);
   const reals = new Map();
   const leaving = new Map();
-  for (const { call: c, origin, real } of callTree(call, controller)) {
-    // A pure proxy has no key: killing it loses its funds forever.
-    if (['proxy.killPure', 'proxy.killSafePure'].includes(callName(c))) throw new Error(`refusing: ${callName(c)} destroys the account that runs it`);
-    const removesAll = api.tx.proxy.removeProxies.is(c);
-    const removesAny = api.tx.proxy.removeProxy.is(c) && c.args[1].index === PROXY_TYPE_ANY && c.args[2].isZero();
-    const changesReal = real !== undefined || ((removesAll || removesAny) && origin !== controller);
-    if (changesReal && !origin) throw new Error(`refusing: cannot tell which account runs ${callName(c)}`);
-    if (real === null) throw new Error('proxy.proxy real must be a plain account id');
-    if (real) {
+  for (const { name, args, origin, known, node } of calls) {
+    const inside = known ? [name] : [...callTree(node)].map(({ call }) => callName(call));
+    const destroys = inside.find((n) => DESTROYS.test(n));
+    if (destroys) throw new Error(`refusing: ${oneLine(destroys)} destroys the account that runs it`);
+    if (inside.slice(1).some((n) => n.startsWith('proxy.'))) throw new Error(`refusing: ${oneLine(name)} hides a proxy call`);
+    if (name === 'proxy.proxy') {
+      const { real } = args;
       if (!reals.has(real)) reals.set(real, await proxiesOf(api, real));
       if (!holdsAny(reals.get(real), origin)) throw new Error(`${origin} is not an Any, delay 0 delegate of ${real}`);
     }
-    if (!changesReal || real) continue;
-    if (removesAll) throw new Error(`refusing: proxy.removeProxies removes every delegate of ${origin}`);
-    leaving.set(origin, [...(leaving.get(origin) ?? []), callParts(c).args[0].addresses[0]]);
+    if (origin === controller) continue;
+    if (name === 'proxy.removeProxies') throw new Error(`refusing: proxy.removeProxies removes every delegate of ${origin}`);
+    if (name === 'proxy.removeProxy' && args.proxyType === 'Any' && args.delay === '0') leaving.set(origin, [...(leaving.get(origin) ?? []), args.delegate]);
   }
   for (const [real, gone] of leaving)
     for (const who of gone) {
@@ -112,102 +114,131 @@ const labelsOf = ({ vault, controller, signers, signer }) =>
   ]);
 
 const labelled = (address, labels) => (labels.has(address) ? `${address} (${labels.get(address)})` : address);
-// One line per call level: pallet.method(arg=value, …).
-const callLines = (call, labels) =>
-  [...callTree(call)].map(({ call: c, depth }) =>
-    oneLine(`${'  '.repeat(depth)}${callName(c)}(${callParts(c, (address) => labelled(address, labels)).args.map((a) => `${a.name}=${a.text}`).join(', ')})`));
 
-const argsOf = (call) => Object.fromEntries(call.meta.args.map(({ name }, i) => [name.toString(), call.args[i]]));
+const tao = (rao) => `${raoToTao(rao)} TAO`;
+// Root (netuid 0) stake is TAO. The largest u64 means the whole position.
+const stake = (rao, netuid) => `${BigInt(rao) === 2n ** 64n - 1n ? 'ALL' : raoToTao(rao)} ${netuid === '0' ? 'TAO' : 'alpha'}`;
+const limitPrice = (a) => (a.originNetuid ? `${raoToTao(a.limitPrice)} (ratio of the 2 alpha prices)` : `${tao(a.limitPrice)} per alpha`);
 
-// Plain words for the common calls, from the same decoded arguments as the call lines.
+const argText = (name, { args, kinds }, labels) => {
+  const value = args[name];
+  if (['account', 'address'].includes(kinds[name])) return labelled(value, labels);
+  if (['value', 'amountStaked'].includes(name)) return `${tao(value)} (${value} rao)`;
+  if (['amountUnstaked', 'alphaAmount'].includes(name)) return `${stake(value, args.netuid ?? args.originNetuid)} (${value} rao)`;
+  return name === 'limitPrice' ? `${limitPrice(args)} (${value} rao)` : String(value);
+};
+
+// One line per call level: pallet.method(arg=value, …). The node's own reading only for a call this tool does not know.
+const callLines = (calls, labels) =>
+  calls.flatMap((c) => (c.known
+    ? [{ depth: c.depth, name: c.name, args: Object.keys(c.args).map((name) => `${name}=${argText(name, c, labels)}`) }]
+    : [...callTree(c.node)].map(({ call, depth }) => ({ depth: c.depth + depth, name: callName(call), args: callParts(call, (address) => labelled(address, labels)).args.map((a) => `${a.name}=${a.text}`) }))))
+    .map(({ depth, name, args }) => oneLine(`${'  '.repeat(depth)}${name}(${args.join(', ')})`));
+
+// Plain words for every call in pinned.mjs that acts.
 const PLAIN_WORDS = {
-  'balances.transferKeepAlive': (a, w) => `Transfer ${w.tao(a.value)} to ${w.who(a.dest)}`,
-  'balances.transferAllowDeath': (a, w) => `Transfer ${w.tao(a.value)} to ${w.who(a.dest)}`,
-  'balances.transferAll': (a, w) => `Transfer the WHOLE free balance to ${w.who(a.dest)}`,
-  'subtensorModule.addStake': (a, w) => `Stake ${w.tao(a.amountStaked)} on subnet ${a.netuid}, hotkey ${w.who(a.hotkey)}${w.noLimit(a)}`,
-  'subtensorModule.addStakeLimit': (a, w) => `Stake ${w.tao(a.amountStaked)} on subnet ${a.netuid}, hotkey ${w.who(a.hotkey)} ${w.limit(a)}`,
-  'subtensorModule.removeStake': (a, w) => `Unstake ${w.stake(a.amountUnstaked, a.netuid)} from subnet ${a.netuid}, hotkey ${w.who(a.hotkey)}${w.noLimit(a)}`,
-  'subtensorModule.removeStakeLimit': (a, w) => `Unstake ${w.stake(a.amountUnstaked, a.netuid)} from subnet ${a.netuid}, hotkey ${w.who(a.hotkey)} ${w.limit(a)}`,
-  'subtensorModule.unstakeAll': (a, w) => `Unstake EVERYTHING from hotkey ${w.who(a.hotkey)}, on every subnet${w.noLimit(a)}`,
-  'subtensorModule.unstakeAllAlpha': (a, w) => `Unstake ALL alpha from hotkey ${w.who(a.hotkey)}, on every subnet, and stake it on root (subnet 0)${w.noLimit(a)}`,
-  'subtensorModule.moveStake': (a, w) => `Move ${w.stake(a.alphaAmount, a.originNetuid)} from hotkey ${w.who(a.originHotkey)} on subnet ${a.originNetuid} to hotkey ${w.who(a.destinationHotkey)} on subnet ${a.destinationNetuid}${w.noLimit(a)}`,
-  'subtensorModule.transferStake': (a, w) => `Give ${w.stake(a.alphaAmount, a.originNetuid)} of stake (hotkey ${w.who(a.hotkey)}, subnet ${a.originNetuid}) to coldkey ${w.who(a.destinationColdkey)} on subnet ${a.destinationNetuid}${w.noLimit(a)}`,
-  'subtensorModule.swapStake': (a, w) => `Swap ${w.stake(a.alphaAmount, a.originNetuid)} of hotkey ${w.who(a.hotkey)} from subnet ${a.originNetuid} to subnet ${a.destinationNetuid}${w.noLimit(a)}`,
-  'subtensorModule.swapStakeLimit': (a, w) => `Swap ${w.stake(a.alphaAmount, a.originNetuid)} of hotkey ${w.who(a.hotkey)} from subnet ${a.originNetuid} to subnet ${a.destinationNetuid} ${w.limit(a)}`,
-  'proxy.addProxy': (a, w) => `Add delegate ${w.who(a.delegate)} (${a.proxyType.type}, delay ${a.delay}) to the account`,
-  'proxy.removeProxy': (a, w) => `Remove delegate ${w.who(a.delegate)} (${a.proxyType.type}, delay ${a.delay}) from the account`,
+  'balances.transferKeepAlive': (a, who) => `Transfer ${tao(a.value)} to ${who(a.dest)}`,
+  'balances.transferAllowDeath': (a, who) => `Transfer ${tao(a.value)} to ${who(a.dest)}`,
+  'balances.transferAll': (a, who) => `Transfer the WHOLE free balance to ${who(a.dest)}`,
+  'subtensorModule.addStake': (a, who) => `Stake ${tao(a.amountStaked)} on subnet ${a.netuid}, hotkey ${who(a.hotkey)}`,
+  'subtensorModule.removeStake': (a, who) => `Unstake ${stake(a.amountUnstaked, a.netuid)} from subnet ${a.netuid}, hotkey ${who(a.hotkey)}`,
+  'subtensorModule.unstakeAll': (a, who) => `Unstake EVERYTHING from hotkey ${who(a.hotkey)}, on every subnet`,
+  'subtensorModule.unstakeAllAlpha': (a, who) => `Unstake ALL alpha from hotkey ${who(a.hotkey)}, on every subnet, and stake it on root (subnet 0)`,
+  'subtensorModule.moveStake': (a, who) => `Move ${stake(a.alphaAmount, a.originNetuid)} from hotkey ${who(a.originHotkey)} on subnet ${a.originNetuid} to hotkey ${who(a.destinationHotkey)} on subnet ${a.destinationNetuid}`,
+  'subtensorModule.transferStake': (a, who) => `Give ${stake(a.alphaAmount, a.originNetuid)} of stake (hotkey ${who(a.hotkey)}, subnet ${a.originNetuid}) to coldkey ${who(a.destinationColdkey)} on subnet ${a.destinationNetuid}`,
+  'subtensorModule.swapStake': (a, who) => `Swap ${stake(a.alphaAmount, a.originNetuid)} of hotkey ${who(a.hotkey)} from subnet ${a.originNetuid} to subnet ${a.destinationNetuid}`,
+  'proxy.addProxy': (a, who) => `Add delegate ${who(a.delegate)} (${a.proxyType}, delay ${a.delay}) to the account`,
+  'proxy.removeProxy': (a, who) => `Remove delegate ${who(a.delegate)} (${a.proxyType}, delay ${a.delay}) from the account`,
+  'proxy.removeProxies': () => 'Remove EVERY delegate from the account',
+  'proxy.createPure': (a) => `Create a pure proxy (${a.proxyType}, delay ${a.delay}, index ${a.index})`,
 };
+for (const name of ['addStake', 'removeStake', 'swapStake']) PLAIN_WORDS[`subtensorModule.${name}Limit`] = PLAIN_WORDS[`subtensorModule.${name}`];
 
-// Only these run the calls inside them and do nothing else.
+// These only run the calls inside them.
 const WRAPPERS = ['proxy.proxy', 'utility.batch', 'utility.batchAll', 'utility.forceBatch'];
-const actingCalls = (nodes) => nodes.filter(({ call: c }) => !WRAPPERS.includes(callName(c)));
+const actingCalls = (calls) => calls.filter(({ name }) => !WRAPPERS.includes(name));
 
-// True when a stake call trades TAO or alpha at any price. Root (netuid 0) and moves inside one subnet do not trade.
-const hasNoPriceLimit = (call) => {
-  if (!/^subtensorModule\.(addStake|removeStake|unstakeAll|unstakeAllAlpha|moveStake|transferStake|swapStake)(Limit)?$/.test(callName(call))) return false;
-  const { netuid, originNetuid, destinationNetuid, limitPrice } = argsOf(call);
-  if (netuid?.toString() === '0' || (originNetuid && originNetuid.eq(destinationNetuid))) return false;
-  // A limit of 0 (sell, swap) or the maximum (buy) stops nothing.
-  return !limitPrice || limitPrice.isZero() || /^1844674407370955\d{4}$/.test(limitPrice.toString());
+// A stake call that trades TAO against alpha. Root (netuid 0) and moves inside one subnet do not trade.
+const trades = ({ name, known, args }) =>
+  known && name.startsWith('subtensorModule.') && args.netuid !== '0' && !(args.originNetuid && args.originNetuid === args.destinationNetuid);
+
+// One sentence per call that acts, with the account it runs as.
+const plainLines = (calls, labels) =>
+  actingCalls(calls).map((c) => {
+    const sentence = PLAIN_WORDS[c.name] && c.known
+      ? PLAIN_WORDS[c.name](c.args, (address) => labelled(address, labels))
+      : `${c.name} (NOT a call this tool knows: read the WARNING and the call lines)`;
+    const price = !trades(c) ? '' : c.args.limitPrice ? ` (price limit ${limitPrice(c.args)}, partial fill ${c.args.allowPartial ? 'allowed' : 'NOT allowed'})` : ', at ANY price';
+    return oneLine(`As ${labels.get(c.origin) ?? c.origin}: ${sentence}${price}`);
+  });
+
+const CHANGES_CONTROL = ['proxy.addProxy', 'proxy.removeProxy', 'proxy.removeProxies', 'balances.transferAll', 'balances.transferAllowDeath'];
+const SIGNER_LABEL = /^(signer \d+|your Trezor signer)$/;
+
+// A price limit more than 10% worse than the price now protects nothing. The price itself is the node's word.
+const limitWarnings = async (api, calls) => {
+  const priceOf = async (netuid) => (netuid === '0' ? 1e9 : Number(await api.call.swapRuntimeApi.currentAlphaPrice(netuid)));
+  const warnings = [];
+  for (const { name, args } of calls.filter(trades)) {
+    if (!args.limitPrice) {
+      warnings.push(`${name} has no price limit: it trades at ANY price`);
+      continue;
+    }
+    try {
+      const now = args.originNetuid ? ((await priceOf(args.originNetuid)) / (await priceOf(args.destinationNetuid))) * 1e9 : await priceOf(args.netuid);
+      const worse = name.endsWith('addStakeLimit') ? Number(args.limitPrice) / now : now / Number(args.limitPrice);
+      if (!(worse <= 1.1)) warnings.push(`${name}: the price limit ${limitPrice(args)} is more than 10% worse than the price now (${raoToTao(Math.round(now))})`);
+    } catch {
+      warnings.push(`${name}: the price now is not available: check the price limit ${limitPrice(args)} yourself`);
+    }
+  }
+  return warnings;
 };
 
-// One sentence per call that acts, with the account it runs as. A call with no sentence shows its name.
-const plainLines = (call, { controller, labels }) => {
-  const unpinned = unpinnedCalls(call);
-  const wordsFor = (c) => ({
-    tao: (rao) => `${raoToTao(rao.toString())} TAO`,
-    stake: (rao, netuid) => `${raoToTao(rao.toString())} ${Number(netuid) === 0 ? 'TAO' : 'alpha'}`,
-    limit: (a) => `(price limit ${a.originNetuid ? `${raoToTao(a.limitPrice.toString())} as a ratio` : `${raoToTao(a.limitPrice.toString())} TAO per alpha`}, partial fill ${a.allowPartial.isTrue ? 'allowed' : 'NOT allowed'})`,
-    noLimit: () => (hasNoPriceLimit(c) ? ', at ANY price' : ''),
-    who: (account) => labelled(encodeAddress(account.type === 'Id' ? account.value : account, SS58), labels),
-  });
-  const runsAs = (origin) => (origin ? `As ${labels.get(origin) ?? origin}` : 'As an UNKNOWN account');
-  return actingCalls([...callTree(call, controller)]).map(({ call: c, origin }) => {
-    const sentence = unpinned.has(c) ? null : PLAIN_WORDS[callName(c)]?.(argsOf(c), wordsFor(c));
-    return oneLine(`${runsAs(origin)}: ${sentence ?? `${callName(c)} (NOT a call this tool knows: read the WARNING and the call lines)`}`);
-  });
-};
-
-const CONTROL_CALLS = ['proxy.addProxy', 'proxy.removeProxy', 'proxy.removeProxies', 'proxy.killPure', 'proxy.killSafePure', 'multisig.cancelAsMulti', 'balances.transferAll', 'balances.transferAllowDeath'];
-// Every coldkey swap call: announce, swap, schedule, dispute, reset, clear.
-const changesControl = (call) => CONTROL_CALLS.includes(callName(call)) || /^subtensorModule\.\w*(swapColdkey|coldkeySwap)/i.test(callName(call));
-
-const callWarnings = (call, { controller, vault, labels }) => {
-  const nodes = [...callTree(call, controller)];
-  const acting = actingCalls(nodes);
-  const signerLabels = /^(signer \d+|your Trezor signer)$/;
-  const receiver = (c) => (/^balances\.transfer|^subtensorModule\.transferStake$/.test(callName(c)) ? callParts(c).args[0].addresses[0] : undefined);
+const callWarnings = async (api, calls, { controller, vault, labels }) => {
+  const acting = actingCalls(calls);
+  const addresses = (c) => (c.known
+    ? Object.keys(c.args).filter((name) => ['account', 'address'].includes(c.kinds[name])).map((name) => [c.args[name], `${c.name} ${name}`])
+    : [...callTree(c.node)].flatMap(({ call }) => callParts(call).args.flatMap((a) => a.addresses.map((address) => [address, `${callName(call)} ${a.name}`]))));
+  const toOneKey = acting.map((c) => [c.name, c.args.dest ?? c.args.destinationColdkey]).filter(([, to]) => SIGNER_LABEL.test(labels.get(to)));
   return [...new Set([
-    ...[...unpinnedCalls(call)].map((c) => `${callName(c)} is not a call this tool knows. Only the node says what it does, and it CAN MOVE FUNDS. Sign only if you opened exactly this call`),
-    ...acting.filter(({ call: c }) => signerLabels.test(labels.get(receiver(c)))).map(({ call: c }) => `${callName(c)} sends to ${receiver(c)} (${labels.get(receiver(c))}): ONE key controls that account, not the 2-of-3 multisig`),
-    ...acting.filter(({ call: c }) => hasNoPriceLimit(c)).map(({ call: c }) => `${callName(c)} has no price limit: it trades at ANY price`),
-    ...nodes.filter(({ real }) => real !== undefined && real !== vault).map(({ real }) => `the call runs as ${real}, which is NOT the configured vault ${vault ?? '(none given)'}`),
-    ...acting.filter(({ origin }) => origin === controller).map(({ call: c }) => `${callName(c)} is NOT wrapped in proxy.proxy: it runs as the multisig itself, not as the vault`),
-    ...acting.filter(({ origin }) => !origin).map(({ call: c }) => `${callName(c)} runs as an account that this tool cannot name`),
-    ...nodes.filter(({ call: c }) => changesControl(c)).map(({ call: c }) => `${callName(c)} changes who controls the account or moves its whole balance`),
-    ...nodes.flatMap(({ call: c }) => callParts(c).args.flatMap((a) => a.addresses.filter((address) => !labels.has(address))
-      .map((address) => `unknown address ${address} (${callName(c)} ${a.name}): check every character`))),
-  ])].map(oneLine);
+    ...calls.filter((c) => !c.known).map((c) => `${c.name} is not a call this tool knows. Only the node says what it does, and it CAN MOVE FUNDS. Sign only if you opened exactly this call`),
+    ...toOneKey.map(([name, to]) => `${name} sends to ${to} (${labels.get(to)}): ONE key controls that account, not the 2-of-3 multisig`),
+    ...await limitWarnings(api, calls),
+    ...calls.filter(({ name, args }) => name === 'proxy.proxy' && args.real !== vault).map(({ args }) => `the call runs as ${args.real}, which is NOT the configured vault ${vault ?? '(none given)'}`),
+    ...acting.filter(({ origin }) => origin === controller).map(({ name }) => `${name} is NOT wrapped in proxy.proxy: it runs as the multisig itself, not as the vault`),
+    ...calls.filter(({ name }) => CHANGES_CONTROL.includes(name)).map(({ name }) => `${name} changes who controls the account or moves its whole balance`),
+    ...calls.flatMap(addresses).filter(([address]) => !labels.has(address)).map(([address, where]) => `unknown address ${address} (${where}): check every character`),
+  ])];
+};
+
+// The lines to check before signing: what the call does, every argument, and the warnings.
+const describe = async (api, calls, { controller, vault, labels }) => {
+  const under = (head, lines) => lines.map((line, i) => `${i ? ' '.repeat(10) : head.padEnd(10)} ${line}`);
+  return [
+    ...under('does', plainLines(calls, labels)),
+    ...under('call', callLines(calls, labels)),
+    ...(await callWarnings(api, calls, { controller, vault, labels })).map((warning) => `WARNING    ${warning}`),
+  ];
 };
 
 const pendingLine = async (api, { callHash, op }, { controller, labels }) => {
-  const call = await findOpenedCall(api, op.when, callHash);
+  const bytes = await findOpenedCall(api, op.when, callHash);
   const head = `- hash ${callHash} opened at ${op.when.height}-${op.when.index} by ${labelled(encodeAddress(op.depositor, SS58), labels)}, ${op.approvals.length} approvals`;
-  if (!call) return `${head}\n  call data not found on chain`;
-  let words;
+  if (!bytes) return `${head}\n  call data not found on chain`;
   try {
-    words = plainLines(call, { controller, labels });
+    const calls = decodeCall(api, bytes, controller);
+    return [head, ...plainLines(calls, labels), callLines(calls, labels).map((line) => line.trim()).join(' > ')].join('\n  ');
   } catch (e) {
-    words = [e.message];
+    return `${head}\n  ${oneLine(e.message)}`;
   }
-  return [head, ...words, callLines(call, labels).map((line) => line.trim()).join(' > ')].join('\n  ');
 };
 
 // Names a module error (pallet.Error) when the runtime knows it.
 const errorText = (api, error) => {
-  if (!error.isModule) return error.toString();
+  if (!error.isModule) return oneLine(error.toString());
   const { section, name, docs } = api.registry.findMetaError(error.asModule);
-  return `${section}.${name} (${docs.join(' ').trim()})`;
+  return oneLine(`${section}.${name} (${docs.join(' ').trim()})`);
 };
 
 const UTILITY_FAILURES = ['BatchInterrupted', 'ItemFailed', 'BatchCompletedWithErrors'];
@@ -235,9 +266,9 @@ const reportMultisig = async (api, blockNumber, { controller, signer, callHash }
 };
 
 // Shows the summary, sends as_multi through the Trezor, then checks the result.
-const signAsMulti = async (api, { from, signer, signers, threshold, reals, call, callSummary, mayOpen }) => {
+const signAsMulti = async (api, { from, signer, signers, threshold, reals, bytes, callSummary, mayOpen }) => {
   const controller = multisigAddress(signers, threshold);
-  const { callHash, pending, asMulti } = await buildAsMulti(api, { signers, threshold, signer, call });
+  const { callHash, pending, asMulti } = await buildAsMulti(api, { signers, threshold, signer, bytes });
   if (!pending && !mayOpen) throw new Error(`call ${callHash} is no longer pending`);
   const approvals = pending ? pending.approvals.length : 0;
   const action = approvals + 1 >= threshold ? 'EXECUTE' : pending ? 'APPROVE' : 'OPEN';
@@ -255,7 +286,7 @@ const signAsMulti = async (api, { from, signer, signers, threshold, reals, call,
     `timepoint  ${pending ? `${pending.when.height}-${pending.when.index}` : 'none (opens new call)'}`,
     `call hash  ${callHash}   <- must match the other signer`,
     ...callSummary,
-  ].filter(Boolean).join('\n');
+  ].filter(Boolean).map(oneLine).join('\n');
   console.log(summary);
   const receipt = await send({ net: opt.net, from, to: PROXY_PRECOMPILE, data: proxyCallData(signer, asMulti), summary });
   const executed = await reportMultisig(api, receipt.blockNumber, { controller, signer, callHash });
@@ -327,14 +358,11 @@ const commands = {
     const api = await connect(opt.net);
     try {
       const inner = innerCalls[kind](api);
-      const call = real ? api.tx.proxy.proxy(real, null, inner) : inner;
-      const reals = await checkAccounts(api, { from, signer, controller, call: call.method });
-      const callSummary = [
-        `call       ${describeCall(inner)}`,
-        kind === 'transfer-to' && `amount     ${raoToTao(taoToRao(opt.amount))} TAO`,
-        ...[...unpinnedCalls(call.method)].map((c) => `WARNING    ${oneLine(callName(c))} is not a call this tool knows. Only the node says what it does`),
-      ];
-      const { executed, receipt } = await signAsMulti(api, { from, signer, signers, threshold, reals, call, callSummary, mayOpen: true });
+      const bytes = (real ? api.tx.proxy.proxy(real, null, inner) : inner).method.toU8a();
+      const calls = decodeCall(api, bytes, controller);
+      const reals = await checkAccounts(api, { from, signer, controller, calls });
+      const callSummary = await describe(api, calls, { controller, vault: real, labels: labelsOf({ vault: real, controller, signers, signer }) });
+      const { executed, receipt } = await signAsMulti(api, { from, signer, signers, threshold, reals, bytes, callSummary, mayOpen: true });
       if (kind !== 'create-vault') return;
       if (!executed) return console.log('\nvault not created yet: RECORD THIS prints for the executing signer');
       const { pure: vault, ...created } = await findPureCreated(api, receipt.blockNumber, controller, Number(opt.index));
@@ -366,22 +394,17 @@ const commands = {
         throw new Error(wanted.length ? 'more than one pending call: run again with --hash <0x…>' : `no pending call with hash ${opt.hash}`);
       }
       const [{ callHash, op }] = wanted;
-      const found = opt.call ? api.createType('Call', opt.call) : await findOpenedCall(api, op.when, callHash);
-      if (!found) throw new Error(`the call data of ${callHash} was not found on chain (block ${op.when.height}, extrinsic ${op.when.index}).\nPossible causes: the call is older than this node keeps (about 10 hours on mainnet), the opener used the MEV shield, used approve_as_multi (hash only), or is a Trezor signer (the call is inside an EVM transaction).\nPass --call <0xhex>, or cancel the call and open it again with btcli and --no-mev-shield.`);
-      if (found.hash.toHex() !== callHash) throw new Error(`--call has hash ${found.hash.toHex()}; the pending call is ${callHash}`);
-      // Decode again with the current runtime: that is what executes.
-      const call = api.tx(api.createType('Call', found.toHex()));
-      const reals = await checkAccounts(api, { from, signer, controller, call: call.method });
-      const [first, ...rest] = callLines(call.method, labels);
+      const bytes = opt.call ? hexToU8a(opt.call) : await findOpenedCall(api, op.when, callHash);
+      if (!bytes) throw new Error(`the call data of ${callHash} was not found on chain (block ${op.when.height}, extrinsic ${op.when.index}).\nPossible causes: the call is older than this node keeps (about 10 hours on mainnet), the opener used the MEV shield, used approve_as_multi (hash only), or is a Trezor signer (the call is inside an EVM transaction).\nPass --call <0xhex>, or cancel the call and open it again with btcli and --no-mev-shield.`);
+      if (hashOf(bytes) !== callHash) throw new Error(`--call has hash ${hashOf(bytes)}; the pending call is ${callHash}`);
+      const calls = decodeCall(api, bytes, controller);
+      const reals = await checkAccounts(api, { from, signer, controller, calls });
       const opener = `${labelled(encodeAddress(op.depositor, SS58), labels)} at ${op.when.height}-${op.when.index}`;
       const callSummary = [
         `source     ${opt.call ? '--call' : 'read from the chain'}: its hash equals the pending call hash (opened by ${opener})`,
-        ...plainLines(call.method, { controller, labels }).map((line, i) => `${i ? '          ' : 'does      '} ${line}`),
-        `call       ${first}`,
-        ...rest.map((line) => `           ${line}`),
-        ...callWarnings(call.method, { controller, vault, labels }).map((warning) => `WARNING    ${warning}`),
+        ...await describe(api, calls, { controller, vault, labels }),
       ];
-      const { executed, approvals } = await signAsMulti(api, { from, signer, signers, threshold, reals, call, callSummary });
+      const { executed, approvals } = await signAsMulti(api, { from, signer, signers, threshold, reals, bytes, callSummary });
       if (!executed) console.log(`\napproved, NOT executed: ${approvals}/${threshold} approvals. Another signer must approve.`);
     } finally {
       await api.disconnect();
