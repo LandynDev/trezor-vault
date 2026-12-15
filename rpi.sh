@@ -49,5 +49,10 @@ vault_btcli() {
   esac
 }
 
-for n in ${VAULTS:-1 2 3}; do eval "vault-$n() { vault_btcli $n \"\$@\"; }"; done
+for n in ${VAULTS:-1 2 3}; do
+  case "$n" in
+    *[!A-Za-z0-9_]*) echo "VAULTS: \"$n\" skipped: use letters, digits and _ only" >&2 ;;
+    *) eval "vault-$n() { vault_btcli $n \"\$@\"; }" ;;
+  esac
+done
 unset n
