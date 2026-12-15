@@ -26,31 +26,44 @@ code{overflow-wrap:anywhere}table{border-collapse:collapse;width:100%;margin:.8r
 <table><thead><tr><th>Line</th><th>Must be</th></tr></thead><tbody><tr><td><code>call hash</code></td><td>Same as the hash that btcli printed</td></tr><tr><td><code>source</code></td><td><code>read from the chain</code>. The tool read the call that btcli opened and checked its hash. You sign these same bytes.</td></tr><tr><td><code>does</code></td><td>Your action in plain words, for example <code>As vault: Transfer 1.500000000 TAO to 5… (kraken)</code></td></tr><tr><td><code>call</code></td><td><code>proxy.proxy(real=… (vault), …)</code>, then your action</td></tr><tr><td>Amounts and addresses</td><td>What you expect, every character</td></tr><tr><td><code>WARNING</code></td><td>Stop if you did not expect it. Any address with no label or name gives one.</td></tr><tr><td><code>action</code></td><td><code>EXECUTE</code></td></tr></tbody></table>
 <p>After you sign, the output must show <code>"result":"Ok"</code>.</p>
 <h2>One-time setup</h2>
-<h3>Trezor computer</h3>
-<ol start="1"><li><code>cd ~/trezor-vault &amp;&amp; git pull</code>. <code>git rev-parse HEAD</code> must equal the published hash.</li><li><code>npm ci --ignore-scripts</code>. Never <code>npm install</code> or <code>npm update</code>.</li><li><code>~/.trezor-vault/vaults.json</code>, one entry per vault:</li></ol>
-<pre>{
-  "names": { "kraken": "&lt;address&gt;", "my-validator": "&lt;hotkey&gt;" },
-  "1": {
-    "trezor": "&lt;Trezor 0x address&gt;",
-    "signer": "&lt;trezor signer 1&gt;",
-    "signers": ["&lt;btcli signer 1&gt;", "&lt;trezor signer 1&gt;", "&lt;backup signer 1&gt;"],
-    "vault": "&lt;vault-1&gt;"
-  }
-}</pre>
-<p><code>names</code> is optional: your own names for addresses you use often. The summary shows the name next to the address. An address with no name gives a <code>WARNING</code>.</p>
-<ol start="4"><li>Add to <code>~/.bashrc</code>: <code>alias vault='node ~/trezor-vault/vault.mjs'</code>. Open a new terminal.</li><li><code>vault check 1</code>, <code>vault check 2</code>, <code>vault check 3</code>.</li></ol>
-<h3>btcli computer</h3>
-<ol start="1"><li>Save the addresses of each vault in btcli. This writes 2 names to a local file. It sends nothing to the chain.</li></ol>
-<pre><code>btcli multisig add multisig-1 --threshold 2 --signatories &lt;btcli signer 1&gt;,&lt;trezor signer 1&gt;,&lt;backup signer 1&gt;
-btcli proxy book add --name vault-1 --address &lt;vault-1&gt; --proxy-type Any</code></pre>
-<ol start="2"><li><code>multisig_address</code> in the output must equal your multisig. Do steps 1 and 2 again for vaults 2 and 3.</li><li>Copy <code>rpi.sh</code> from this repo to the btcli computer. Add to <code>~/.bashrc</code>, then open a new terminal:</li></ol>
-<pre>VAULT_WALLET_1=&lt;btcli wallet of vault 1&gt;
+<p>Do the 4 parts in this order. The multisigs and vaults must already exist. Setup sends nothing to the chain until part 4.</p>
+<h3>1. Env files</h3>
+<p>One file per vault: <code>v1.env</code>, <code>v2.env</code>, <code>v3.env</code>. Put all of them in the home folder of both computers. They hold public addresses only.</p>
+<pre><code>H=&lt;Trezor 0x address&gt;
+T=&lt;trezor signer&gt;
+R=&lt;btcli signer&gt;
+B=&lt;backup signer&gt;
+M=&lt;multisig&gt;
+V=&lt;vault&gt;</code></pre>
+<h3>2. Trezor computer</h3>
+<p>Needs Node 24 or newer (<code>node -v</code>).</p>
+<ol start="1"><li>Get the code. First time: <code>git clone https://github.com/LandynDev/trezor-vault ~/trezor-vault</code>. Update: <code>cd ~/trezor-vault &amp;&amp; git checkout main &amp;&amp; git pull</code>.</li><li><code>cd ~/trezor-vault &amp;&amp; git rev-parse HEAD</code> must equal the newest commit hash on GitHub.</li><li><code>npm ci --ignore-scripts</code>. Never <code>npm install</code>, <code>npm update</code> or <code>npm audit fix</code>, also when npm suggests it.</li><li>Add to <code>~/.bashrc</code>: <code>alias vault='node ~/trezor-vault/vault.mjs'</code>. Open a new terminal.</li><li>Import and check each vault:</li></ol>
+<pre><code>vault import 1 ~/v1.env
+vault import 2 ~/v2.env
+vault import 3 ~/v3.env
+vault check 1
+vault check 2
+vault check 3</code></pre>
+<p>Each import must say <code>equals M</code>. Each check must show 3 <code>OK</code> and no <code>WARNING</code>.</p>
+<ol start="6"><li>Optional: add names for addresses you use often to <code>~/.trezor-vault/vaults.json</code>, next to <code>"1"</code>. The summary shows the name. An address with no name gives a <code>WARNING</code>.</li></ol>
+<pre><code>"names": { "kraken": "&lt;address&gt;", "my-validator": "&lt;hotkey&gt;" }</code></pre>
+<h3>3. btcli computer</h3>
+<ol start="1"><li><code>btcli --version</code>. This page was tested with 11.3.0.</li><li>Save the addresses in btcli under short names. <code>multisig_address</code> in the output must equal <code>M</code>. If btcli says <code>already exists</code>, compare with <code>btcli multisig list</code> and <code>btcli proxy book list</code>.</li></ol>
+<pre><code>for n in 1 2 3; do
+  ( source ~/v$n.env
+    btcli multisig add multisig-$n --threshold 2 --signatories $R,$T,$B
+    btcli proxy book add --name vault-$n --address $V --proxy-type Any )
+done</code></pre>
+<ol start="3"><li>Copy <code>rpi.sh</code> from this repo to the home folder.</li><li>Add to the end of <code>~/.bashrc</code>, with the wallet names from <code>btcli wallet list</code>. The wallet of vault N is the one with the address <code>R</code> of <code>vN.env</code>.</li></ol>
+<pre><code>VAULT_WALLET_1=&lt;btcli wallet of vault 1&gt;
 VAULT_WALLET_2=&lt;btcli wallet of vault 2&gt;
 VAULT_WALLET_3=&lt;btcli wallet of vault 3&gt;
-source ~/rpi.sh</pre>
-<p>For read commands use plain btcli, for example <code>btcli stake list --coldkey vault-1</code>.</p>
-<p>This gives the commands <code>vault-1</code>, <code>vault-2</code>, <code>vault-3</code> and <code>vault help</code>. If all vaults use the same btcli wallet, one line is enough: <code>VAULT_WALLET=&lt;btcli wallet&gt;</code>.</p>
-<p><code>--no-mev-shield</code> is required. Without it, the Trezor computer cannot read the call.</p>
+source ~/rpi.sh</code></pre>
+<ol start="5"><li>Open a new terminal. <code>vault help</code> shows the commands. <code>vault-1 pending</code> must run with no error.</li></ol>
+<p>If all vaults use the same btcli wallet, one line is enough: <code>VAULT_WALLET=&lt;btcli wallet&gt;</code>. For read commands use plain btcli, for example <code>btcli stake list --coldkey vault-1</code>.</p>
+<p><code>vault-N</code> adds <code>--no-mev-shield</code>. It is required: without it, the Trezor computer cannot read the call.</p>
+<h3>4. First test: a small transfer</h3>
+<ol start="1"><li>btcli computer: <code>vault-1 wallet transfer --dest &lt;R of v1.env&gt; --amount 0.01</code></li><li>Trezor computer: <code>vault approve 1</code>. Check the summary (see "Before you sign"). Open the printed URL in the browser with MetaMask and sign on the Trezor.</li><li>The output must show <code>"result":"Ok"</code>. <code>vault info 1</code> must show no open call.</li><li>Do the same for vaults 2 and 3.</li></ol>
 <h2>Rare tasks</h2>
 <h3>Cancel an open call (btcli computer)</h3>
 <p>Get <code>&lt;height&gt;-&lt;index&gt;</code> and the hash from <code>vault info N</code>.</p>
