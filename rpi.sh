@@ -1,4 +1,4 @@
-# trezor-vault helper for the btcli computer (bash). It needs btcli 11.3.0.
+# trezor-vault helper for the btcli computer (bash). Tested with btcli 11.3.0 and 11.3.7.
 # In ~/.bashrc:   VAULT_WALLET=<btcli wallet name>; source ~/trezor-vault/rpi.sh
 # Optional:       VAULTS="1 2 3"  VAULT_NETWORK=finney  VAULT_WALLET_2=<other wallet>  VAULT_BTCLI=btcli
 # One time, per vault N: save its 2 addresses in btcli under the names multisig-N and vault-N (see HANDBOOK.md).
@@ -63,14 +63,16 @@ vault_btcli() {
 
 # Saves the addresses of vault N in btcli. It reads the env file as text and never runs it.
 vault_import() {
-  local n=$1 file=$2 key out R T B V M
+  local n=$1 file=$2 key out R T B V M mode=()
   [[ $n =~ ^[A-Za-z0-9_]+$ && -r $file ]] || { echo "usage: vault import N <file.env>" >&2; return 1; }
   for key in R T B V M; do
     printf -v "$key" %s "$(sed -nE "s/^[[:space:]]*(export[[:space:]]+)?$key[[:space:]]*=[[:space:]]*[\"']?([^\"'[:space:]#]*).*/\2/p" "$file")"
     [[ ${!key} =~ ^5[1-9A-HJ-NP-Za-km-z]{47}$ ]] || { echo "$file: $key must be set once, to an ss58 address" >&2; return 1; }
   done
-  out=$(${VAULT_BTCLI:-btcli} --json multisig add "multisig-$n" --threshold 2 --signatories "$R,$T,$B" 2>&1) || { echo "$out" >&2; return 1; }
-  if [[ $out != *"$M"* ]]; then
+  # Newer btcli versions make another kind of multisig address unless you ask for the standard one.
+  [[ $(${VAULT_BTCLI:-btcli} multisig add --help 2>&1) == *--account-mode* ]] && mode=(--account-mode legacy)
+  out=$(${VAULT_BTCLI:-btcli} --json multisig add "multisig-$n" --threshold 2 --signatories "$R,$T,$B" "${mode[@]}" 2>&1) || { echo "$out" >&2; return 1; }
+  if [[ $out != *"\"multisig_address\": \"$M\""* ]]; then
     ${VAULT_BTCLI:-btcli} multisig remove "multisig-$n" >/dev/null
     echo "$file: R, T, B do not give the multisig M. Nothing saved." >&2
     return 1
