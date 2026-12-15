@@ -34,7 +34,7 @@ N = vault number (1, 2, 3). Mainnet is the default.
 | Stake transfer to another coldkey | `vault-1 stake transfer --dest <coldkey> --hotkey <hotkey> --origin-netuid <netuid> --dest-netuid <netuid> --amount <alpha>` |
 | Any other btcli command that signs | `vault-1 <command>` |
 | List open calls | `vault-1 pending` |
-| This list in the terminal | `vault-1 help` |
+| This list in the terminal | `vault help` |
 | Flags of one command | `vault-1 stake add --help` |
 
 `vault-1` is btcli with the vault flags added: `-w multisig-1 --signatory <btcli wallet> --proxy-for vault-1 --no-mev-shield -n finney`. Use `vault-2` or `vault-3` for the other vaults. Plain `btcli` acts on your own wallet, not on the vault. For a stake call, approve within a few minutes. If the price moves, the call fails, nothing moves, and you open it again. For stake transfer, keep both netuids the same: a move to another subnet has no price limit.
@@ -80,18 +80,26 @@ After you sign, the output must show `"result":"Ok"`.
 
 ### btcli computer
 
-1. Save each multisig: `btcli multisig add multisig-1 --threshold 2 --signatories <btcli wallet>,<trezor signer 1>,<backup signer 1>`
-2. Save each vault: `btcli proxy book add --name vault-1 --address <vault-1> --spawner multisig-1 --proxy-type Any --delay 0 --index 0 --height <h> --ext-index <e>` (`<h>` and `<e>` were printed when you created vault-1).
+1. Save the addresses of each vault in btcli. This writes 2 names to a local file. It sends nothing to the chain.
+
+```
+btcli multisig add multisig-1 --threshold 2 --signatories <btcli signer 1>,<trezor signer 1>,<backup signer 1>
+btcli proxy book add --name vault-1 --address <vault-1> --proxy-type Any
+```
+
+2. `multisig_address` in the output must equal your multisig. Do steps 1 and 2 again for vaults 2 and 3.
 3. Copy `rpi.sh` from this repo to the btcli computer. Add to `~/.bashrc`, then open a new terminal:
 
 ```
-VAULT_WALLET=<btcli wallet>
+VAULT_WALLET_1=<btcli wallet of vault 1>
+VAULT_WALLET_2=<btcli wallet of vault 2>
+VAULT_WALLET_3=<btcli wallet of vault 3>
 source ~/rpi.sh
 ```
 
 For read commands use plain btcli, for example `btcli stake list --coldkey vault-1`.
 
-This gives the commands `vault-1`, `vault-2`, `vault-3` and `vault-help`. If a vault uses another btcli wallet, add `VAULT_WALLET_2=<btcli wallet 2>`.
+This gives the commands `vault-1`, `vault-2`, `vault-3` and `vault help`. If all vaults use the same btcli wallet, one line is enough: `VAULT_WALLET=<btcli wallet>`.
 
 `--no-mev-shield` is required. Without it, the Trezor computer cannot read the call.
 

@@ -1,9 +1,9 @@
 # trezor-vault helper for the btcli computer (bash). It needs btcli 11.3.0.
 # In ~/.bashrc:   VAULT_WALLET=<btcli wallet name>; source ~/trezor-vault/rpi.sh
 # Optional:       VAULTS="1 2 3"  VAULT_NETWORK=finney  VAULT_WALLET_2=<other wallet>  VAULT_BTCLI=btcli
-# One time, per vault N: `btcli multisig add multisig-N …` and `btcli proxy book add --name vault-N …`.
+# One time, per vault N: save its 2 addresses in btcli under the names multisig-N and vault-N (see HANDBOOK.md).
 
-vault-help() {
+vault_help() {
   local n=${1:-N}
   cat <<HELP
 vault-$n <btcli command>   opens the call as vault-$n (commands that sign only). It adds these flags for you:
@@ -23,7 +23,7 @@ Then, on the Trezor computer: vault approve $n
   Read commands    plain btcli, for example: btcli stake list --coldkey vault-$n
   Open calls       vault-$n pending
   Flags of a call  vault-$n stake add --help
-  This text        vault-$n help   (or: vault-help)
+  This text        vault help
 
 Rules: stake calls: approve within a few minutes. Plain "btcli" acts on your own wallet, NOT on the vault.
 HELP
@@ -34,7 +34,7 @@ vault_btcli() {
   local wallet=${!wallet_of:-${VAULT_WALLET:-}} network=${VAULT_NETWORK:-finney}
   shift
   case "${1:-help}" in
-    help | --help | -h) vault-help "$n" ;;
+    help | --help | -h) vault_help "$n" ;;
     pending) ${VAULT_BTCLI:-btcli} multisig pending -w "multisig-$n" -n "$network" "${@:2}" ;;
     *)
       [ -n "$wallet" ] || { echo "set VAULT_WALLET (or VAULT_WALLET_$n) to your btcli wallet name" >&2; return 1; }
@@ -46,6 +46,14 @@ vault_btcli() {
       done
       ${VAULT_BTCLI:-btcli} "$@" -w "multisig-$n" --signatory "$wallet" --proxy-for "vault-$n" --no-mev-shield -n "$network"
       ;;
+  esac
+}
+
+# `vault help` works on both computers. The other vault commands need the Trezor.
+function vault {
+  case "${1:-help}" in
+    help | --help | -h) vault_help ;;
+    *) echo "vault $1 runs on the Trezor computer. Here: vault-N <btcli command>, or vault help" >&2; return 1 ;;
   esac
 }
 

@@ -58,7 +58,7 @@ Config file, one entry per vault:
 
 `trezor` is `--from`, `signer` is `--signer`, `vault` is `--proxy-for`. Optional: `threshold` (default 2), `net` (default `main`), and `names` at the top level: your own names for addresses, shown next to the address by `approve` and `info`. A named address gives no "unknown address" `WARNING`.
 
-On the btcli computer, `rpi.sh` gives `vault-N <btcli command>`: btcli with `-w multisig-N --signatory <wallet> --proxy-for vault-N --no-mev-shield -n finney` added. `vault-N help` prints the recipes in the terminal.
+On the btcli computer, `rpi.sh` gives `vault-N <btcli command>`: btcli with `-w multisig-N --signatory <wallet> --proxy-for vault-N --no-mev-shield -n finney` added. `vault help` prints the recipes in the terminal.
 
 `create-signer`, `sign` and `approve` print a local URL. Open it in a browser with MetaMask, check the summary, then sign on the Trezor.
 
