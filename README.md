@@ -71,7 +71,7 @@ On the btcli computer, `rpi.sh` gives `vault-N <btcli command>`: btcli with `-w 
 | Any call with no layout in `pinned.mjs` is refused, also inside a batch. No flag changes this. | Only the node could say what that call does |
 | `WARNING` when funds go to one signer, and when the price limit of a stake call is missing, or more than 10% worse than the price now or the recent average | One stolen signer key must not be enough to take funds |
 | The call hash matches the one the other signatories see | It proves that all signers approve the same call |
-| `create-signer` and `--create-vault` compute the new address without the node, and refuse a different one. `vault pure` does the same for an existing account. | A node could give the address of a thief. A delegate list does not prove that an account has no key. |
+| `create-signer` and `--create-vault` compute the new address without the node, and refuse a different one. `vault pure` does the same for an existing account. | A node could give the address of a thief. A delegate list does not prove that an account has no key. Also look up a new address on a block explorer: its only delegate must be its creator. |
 | `sign` refuses a proxy with any delegate other than the mirror | Built in |
 | `sign --proxy-for` refuses unless the multisig is an Any, delay 0 delegate of the pure proxy. It warns on any extra delegate. | Every delegate can move the funds |
 | `sign` and `approve` fail if the multisig call, a proxied call, or a batch item inside it returns an error | A failed inner call still reports `MultisigExecuted Ok` |

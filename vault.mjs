@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { hexToU8a } from '@polkadot/util';
 import {
-  PROXY_PRECOMPILE, PROXY_TYPE_ANY, accountOf, balanceOf, buildAsMulti, connect, createPureProxyData,
+  NETWORKS, PROXY_PRECOMPILE, PROXY_TYPE_ANY, accountOf, balanceOf, buildAsMulti, connect, createPureProxyData,
   findOpenedCall, findPureCreated, hashOf, mirrorOf, multisigAddress, numberOf, pendingCalls, proxiesOf, proxyCallData, pureAddress,
   raoToTao, ss58Of, taoToRao,
 } from './chain.mjs';
@@ -284,8 +284,9 @@ let deadline;
 const connectWithDeadline = async (late) => {
   clearTimeout(deadline);
   deadline = setTimeout(() => {
-    throw new Error(late);
+    throw new Error(`${late} (${new URL(NETWORKS[opt.net].ws).host})`);
   }, 60_000);
+  print(`connecting to ${NETWORKS[opt.net].ws}`);
   return connect(opt.net);
 };
 
@@ -326,13 +327,21 @@ const signAsMulti = async (api, { from, signer, signers, threshold, reals, bytes
   return { executed, receipt, after, approvals: approvals + 1 };
 };
 
+// The node gives the numbers of the new account. Wrong numbers give an address that nobody controls.
+const proveOnExplorer = (address, creator) => [
+  '',
+  `BEFORE YOU SEND FUNDS to ${address}: look it up on a block explorer.`,
+  `Its only delegate must be ${creator}. If not, send nothing to it.`,
+];
+
 const commands = {
   mirror: async ([h160]) => print(mirrorOf(h160)),
 
   // Offline: proves that an account is a pure proxy, so that nobody has a key for it.
-  pure: async ([creator, height, extIndex, index]) => {
-    if (!creator || index === undefined) throw new Error(`usage: vault pure <Trezor 0x address or ss58 creator> <height> <extIndex> <index>`);
-    print(pureAddress(creator.startsWith('0x') ? mirrorOf(creator) : ss58Of(creator), { height: Number(height), extIndex: Number(extIndex), index: Number(index) }));
+  pure: async ([creator, ...numbers]) => {
+    if (!creator || numbers.length !== 3 || !numbers.every((n) => /^\d+$/.test(n))) throw new Error(`usage: vault pure <Trezor 0x address or ss58 creator> <height> <extIndex> <index>`);
+    const [height, extIndex, index] = numbers.map(Number);
+    print(pureAddress(/^0x[0-9a-fA-F]{40}$/.test(creator) ? mirrorOf(creator) : ss58Of(creator), { height, extIndex, index }));
   },
 
   address: async () => print(multisigAddress(signersOpt(), thresholdOpt())),
@@ -347,7 +356,7 @@ const commands = {
       const pure = await findPureCreated(after, receipt.blockNumber, spawner, Number(opt.index));
       await assertAnyDelegate(after, pure.pure, spawner);
       print('', 'RECORD THIS (needed to kill it later):');
-      print(...JSON.stringify({ trezorSigner: pure.pure, spawner, h160: from, ...pure }, null, 2).split('\n'));
+      print(...JSON.stringify({ trezorSigner: pure.pure, spawner, h160: from, ...pure }, null, 2).split('\n'), ...proveOnExplorer(pure.pure, spawner));
     } finally {
       await api.disconnect();
     }
@@ -405,7 +414,7 @@ const commands = {
       const { pure: vault, ...created } = await findPureCreated(after, receipt.blockNumber, controller, Number(opt.index));
       await assertAnyDelegate(after, vault, controller);
       print('', 'RECORD THIS (needed to kill it later):');
-      print(...JSON.stringify({ vault, controller, ...created }, null, 2).split('\n'));
+      print(...JSON.stringify({ vault, controller, ...created }, null, 2).split('\n'), ...proveOnExplorer(vault, controller));
     } finally {
       await api.disconnect();
     }

@@ -76,7 +76,7 @@ vault_import() {
     echo "$file: R, T, B do not give the multisig M. vault-$n is NOT ready." >&2
     return 1
   fi
-  ${VAULT_BTCLI:-btcli} -n "$network" proxy book add --name "vault-$n" --address "$V" --proxy-type Any >/dev/null || return 1
+  out=$(${VAULT_BTCLI:-btcli} -n "$network" proxy book add --name "vault-$n" --address "$V" --proxy-type Any 2>&1) || { echo "$out" >&2; echo "vault-$n is NOT ready: run this import again" >&2; return 1; }
   printf 'vault-%s saved in btcli\nmultisig   %s (equals M)\nvault      %s (compare with your papers)\n' "$n" "$M" "$V"
 }
 

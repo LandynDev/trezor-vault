@@ -32,7 +32,6 @@ N = vault number (1, 2, 3). Mainnet is the default.
 | Unstake everything. One call covers at most 16 subnets per hotkey: look at `vault info 1` after it, and repeat if stake is left. | `vault-1 stake unstake-all --all-hotkeys` |
 | Stake move | `vault-1 stake move --origin-hotkey <hotkey> --dest-hotkey <hotkey> --origin-netuid <netuid> --dest-netuid <netuid> --amount <alpha>` |
 | Stake transfer to another coldkey | `vault-1 stake transfer --dest <coldkey> --hotkey <hotkey> --origin-netuid <netuid> --dest-netuid <netuid> --amount <alpha>` |
-| Any other btcli command that signs (not `evm`, `weights`, `axon`) | `vault-1 <command>` |
 | List open calls | `vault-1 pending` |
 | This list in the terminal | `vault help` |
 | Flags of one command | `vault-1 stake add --help` |
@@ -55,7 +54,7 @@ N = vault number (1, 2, 3). Mainnet is the default.
 | --- | --- |
 | `unknown address` | The address has no label or name. Compare every character. |
 | `ONE key controls that account` | The funds go to one signer, not to the multisig. |
-| `no price limit` | The stake trades at any price. Normal for `unstake-all` and for a move to another subnet. |
+| `no price limit` | The stake trades at any price. Normal for `unstake-all`, and for `stake transfer` to another subnet. |
 | `price limit … worse than the price now` or `… the recent average price` | The limit does not protect you. Someone can push the price before you sign. Compare the price with a second source. If it does not match, do not sign. |
 | `changes who controls the account` | Normal only when you replace a delegate. |
 
@@ -120,6 +119,8 @@ vault pure <M> <height of V> <extIndex of V> <index of V>
 
 The first must print `T`. The second must print `V`. If another account made the vault, use that account in the place of `M`. No numbers: find the `PureCreated` event of the account on a block explorer. If the address is different, send nothing to it.
 
+For a new `T` or `V`, also look it up on a block explorer before you send funds. Its only delegate must be the mirror (for `T`) or the multisig (for `V`).
+
 7. Optional: add names for addresses you use often to `~/.trezor-vault/vaults.json`, next to `"1"`. The summary shows the name. An address with no name gives a `WARNING`.
 
 ```json
@@ -157,6 +158,8 @@ If all vaults use the same btcli wallet, one line is enough: `VAULT_WALLET=<btcl
 
 ### 4. First test: the vault pays itself
 
+MetaMask must have the Trezor account `H` and the network Bittensor EVM (chain id 964). `vault check 1` must show some TAO on the `mirror` line: it pays the fees.
+
 1. btcli computer: `vault-1 wallet transfer --dest <V of v1.env> --amount 0.01`. The vault pays itself, so no funds leave it.
 2. Trezor computer: `vault approve 1`. Check the summary (see "Before you sign"). Open the printed URL in the browser with MetaMask and sign on the Trezor.
 3. The output must show `result     Ok`. `vault info 1` must show no open call.
@@ -178,7 +181,7 @@ If btcli says `SignatoriesOutOfOrder`, swap the 2 addresses.
 
 The new multisig removes the old one. This proves that the new one works before the old one is gone. The tool refuses the other way around.
 
-1. Make a new env file, `v1-new.env`: the new `R`, `T`, `B`, `M`, and the same `V`. Compare `M` with your papers.
+1. Make a new env file, `v1-new.env`: `H`, the new `R`, `T`, `B`, `M`, and the same `V`. Compare `M` with your papers. If `T` is new, prove it first (setup part 2, step 6).
 2. btcli computer: `vault-1 proxy add --delegate <new M> --proxy-type Any --delay 0`. Trezor computer: `vault approve 1`. The `WARNING` is expected. Compare every character of the address.
 3. Trezor computer: delete the `"1"` entry in `~/.trezor-vault/vaults.json`, then `vault import 1 ~/v1-new.env`.
 4. btcli computer: `vault import 1 ~/v1-new.env`. It replaces the old entry. Set `VAULT_WALLET_1` if the btcli wallet changed, and open a new terminal.
@@ -202,4 +205,5 @@ The new multisig removes the old one. This proves that the new one works before 
 | `refusing: the node describes … differently` | Do not sign. The node lies, or a runtime upgrade changed the call and this tool needs an update. |
 | `evm tx reverted` | Nothing moved. Often the mirror needs TAO for fees (`vault check N` shows it), or the call was already approved or cancelled (`vault info N`). |
 | `The Trezor SIGNED and the transaction was sent` | The action can be done, also when an error is shown above it. Look at the vault on a block explorer before you open or sign it again. |
+| `vault "1" is already in …` | The vault is already in the config. To replace it, delete its entry in `~/.trezor-vault/vaults.json`, then import again. |
 | `refusing: the node gives … as the new account` | Do not use that address and send nothing to it. The node lies. |
