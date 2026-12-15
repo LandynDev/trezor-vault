@@ -2,6 +2,7 @@ import { ApiPromise, WsProvider } from '@polkadot/api';
 import { u8aConcat, u8aToHex, stringToU8a, hexToU8a } from '@polkadot/util';
 import { blake2AsU8a, createKeyMulti, decodeAddress, encodeAddress, sortAddresses } from '@polkadot/util-crypto';
 import { Interface } from 'ethers';
+import { assertAsMulti } from './pinned.mjs';
 
 export const NETWORKS = {
   test: { ws: 'wss://test.finney.opentensor.ai:443', rpc: 'https://test.chain.opentensor.ai', chainId: 945 },
@@ -82,6 +83,7 @@ export const buildAsMulti = async (api, { signers, threshold, signer, call }) =>
   const { weight } = await call.paymentInfo(multisig);
   const timepoint = pending ? { height: pending.when.height, index: pending.when.index } : null;
   const asMulti = api.tx.multisig.asMulti(threshold, otherSignatories(signers, signer), timepoint, call.method, weight);
+  assertAsMulti(asMulti.method, { threshold, others: otherSignatories(signers, signer), when: timepoint, call: call.method, callHash, weight });
   return { callHash, pending, asMulti };
 };
 
@@ -193,5 +195,8 @@ export const findOpenedCall = async (api, when, callHash) => {
     if (api.tx.multisig.asMulti.is(call) && call.args[3].hash.toHex() === callHash) return call.args[3];
   return null;
 };
+
+// Text from the node must not move the cursor, hide text or start a new line.
+export const oneLine = (text) => text.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, '?');
 
 export const describeCall = (call) => JSON.stringify(call.method.toHuman(), null, 2);

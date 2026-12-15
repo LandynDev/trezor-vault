@@ -36,6 +36,7 @@ const BUILT_IN_LABEL = /^\s*(vault|multisig|your trezor signer|signer \d+)\s*$/i
 const validNames = (names = {}, where) => {
   if (!names || typeof names !== 'object' || Array.isArray(names)) throw new Error(`${where}: must be an object of name: address`);
   for (const [name, address] of Object.entries(names)) {
+    if (/\p{C}/u.test(name)) throw new Error(`${where}: a name has a hidden or control character`);
     if (BUILT_IN_LABEL.test(name)) throw new Error(`${where}: "${name}" is a label the tool uses itself: choose a different name`);
     try {
       ss58Of(address);
