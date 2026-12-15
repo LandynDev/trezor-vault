@@ -57,7 +57,7 @@ N = vault number (1, 2, 3). Mainnet is the default.
 | `UNKNOWN CALL` | Shown only with `--allow-unknown`. The tool cannot read this call itself, and it can move funds. Do not sign unless you trust both the btcli computer and the node. |
 | `ONE key controls that account` | The funds go to one signer, not to the multisig. |
 | `no price limit` | The stake trades at any price. Normal for `unstake-all` and for a move to another subnet. |
-| `price limit … worse than the price now` | The limit does not protect you. Normal only if the price moved after you opened the call. |
+| `price limit … worse than the price now` or `… the recent average price` | The limit does not protect you. Someone can push the price before you sign. Compare the price with a second source. If it does not match, do not sign. |
 | `changes who controls the account` | Normal only when you replace a delegate. |
 
 After you sign, the output must show `"result":"Ok"`.
@@ -98,7 +98,7 @@ vault check 2
 vault check 3
 ```
 
-Each import must say `equals M`. Compare `M` and `V` with your papers: the tool cannot know if the file itself is wrong. Each check must show `OK` on every line.
+Each import must say `equals M`. Compare `M` and `V` with your papers: the tool cannot know if the file itself is wrong, or if `V` is a normal account with its own key. Each check must show `OK` on every line.
 
 6. Optional: add names for addresses you use often to `~/.trezor-vault/vaults.json`, next to `"1"`. The summary shows the name. An address with no name gives a `WARNING`.
 
@@ -108,7 +108,7 @@ Each import must say `equals M`. Compare `M` and `V` with your papers: the tool 
 
 ### 3. btcli computer
 
-1. `btcli --version`. This page was tested with 11.3.0.
+1. `btcli --version`. This page was tested with 11.3.0 and 11.3.7.
 2. Copy `rpi.sh` from this repo to the home folder. `sha256sum rpi.sh` must print the same hash on both computers.
 3. Add to the end of `~/.bashrc`, with the wallet names from `btcli wallet list`. The wallet of vault N is the one with the address `R` of `vN.env`.
 
@@ -154,13 +154,16 @@ btcli call Multisig.cancel_as_multi --args '{"threshold":2,"other_signatories":[
 
 If btcli says `SignatoriesOutOfOrder`, swap the 2 addresses.
 
-### Replace a vault delegate
+### Replace a vault delegate (new multisig)
 
-Add the new one first. Remove the old one second. The tool refuses to remove the last delegate.
+The new multisig removes the old one. This proves that the new one works before the old one is gone. The tool refuses the other way around.
 
-1. btcli computer: `vault-1 proxy add --delegate <new> --proxy-type Any --delay 0`. Trezor computer: `vault approve 1`. The `WARNING` is expected.
-2. btcli computer: `vault-1 proxy remove --delegate <old> --proxy-type Any --delay 0`. Trezor computer: `vault approve 1`.
-3. Trezor computer: `vault check 1` shows `OK` on every line.
+1. Make a new env file, `v1-new.env`: the new `R`, `T`, `B`, `M`, and the same `V`. Compare `M` with your papers.
+2. btcli computer: `vault-1 proxy add --delegate <new M> --proxy-type Any --delay 0`. Trezor computer: `vault approve 1`. The `WARNING` is expected. Compare every character of the address.
+3. Trezor computer: delete the `"1"` entry in `~/.trezor-vault/vaults.json`, then `vault import 1 ~/v1-new.env`.
+4. btcli computer: `btcli multisig remove multisig-1`, then `vault import 1 ~/v1-new.env`. Set `VAULT_WALLET_1` if the btcli wallet changed, and open a new terminal.
+5. btcli computer: `vault-1 proxy remove --delegate <old M> --proxy-type Any --delay 0`. Trezor computer: `vault approve 1`. If this fails, the new multisig does not work: import the old env file again. The old multisig still controls the vault.
+6. Trezor computer: `vault check 1` shows `OK` on every line.
 
 ## Errors
 
@@ -175,6 +178,7 @@ Add the new one first. Remove the old one second. The tool refuses to remove the
 | `utility.BatchInterrupted` / `ItemFailed` | Part of a batch ran. Check `vault info N`. |
 | `must have exactly one proxy`, `is not an Any, delay 0 delegate`, `check FAILED` | Stop. Do not sign. Compare the addresses with your papers. |
 | `refusing: this tool does not know the call …` | Only transfers, stake calls, delegate changes and batches of these are known. For any other call that you opened yourself: `vault approve N --allow-unknown`, and read the `UNKNOWN CALL` row above. |
+| `refusing: the multisig that signs cannot remove itself` | See "Replace a vault delegate". |
 | `refusing: a batch holds a call that this tool does not know` | Open that call alone, not in a batch. |
 | `refusing: the node describes … differently` | Do not sign. The node lies, or a runtime upgrade changed the call and this tool needs an update. |
 | `evm tx reverted` | The mirror needs TAO for fees (`vault check N` shows it) |

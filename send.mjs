@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { JsonRpcProvider, getAddress } from 'ethers';
 import { NETWORKS } from './chain.mjs';
+import { oneLine, print } from './terminal.mjs';
 
 const PAGE = readFileSync(new URL('./send.html', import.meta.url), 'utf8');
 
@@ -37,7 +38,7 @@ export const send = ({ net, from, to, data, summary }) =>
           server.close();
           try {
             const { hash } = JSON.parse(body);
-            console.log(`evm tx ${hash}`);
+            print(oneLine(`evm tx ${hash}`));
             resolve(await confirmMined(net, hash, job));
           } catch (e) {
             reject(e);
@@ -47,5 +48,5 @@ export const send = ({ net, from, to, data, summary }) =>
       }
       res.writeHead(404).end();
     });
-    server.listen(0, '127.0.0.1', () => console.log(`open http://127.0.0.1:${server.address().port}/${token} in Chromium`));
+    server.listen(0, '127.0.0.1', () => print(`open http://127.0.0.1:${server.address().port}/${token} in Chromium`));
   });

@@ -25,6 +25,7 @@ const LAYOUTS = {
   '7,88': ['subtensorModule.addStakeLimit', { hotkey: 'account', netuid: 'u16', amountStaked: 'u64', ...limit }],
   '7,89': ['subtensorModule.removeStakeLimit', { hotkey: 'account', netuid: 'u16', amountUnstaked: 'u64', ...limit }],
   '7,90': ['subtensorModule.swapStakeLimit', { hotkey: 'account', ...between, ...limit }],
+  '7,149': ['subtensorModule.moveStakeLimit', { originHotkey: 'account', destinationHotkey: 'account', ...between, ...limit }],
   '11,0': ['utility.batch', { calls: 'calls' }],
   '11,2': ['utility.batchAll', { calls: 'calls' }],
   '11,4': ['utility.forceBatch', { calls: 'calls' }],

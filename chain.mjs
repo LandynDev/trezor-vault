@@ -190,6 +190,3 @@ export const findOpenedCall = async (api, when, callHash) => {
     if (api.tx.multisig.asMulti.is(call) && hashOf(call.args[3].toU8a()) === callHash) return call.args[3].toU8a();
   return null;
 };
-
-// Text from the node must not move the cursor, hide text or start a new line.
-export const oneLine = (text) => text.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, '?');
