@@ -89,6 +89,8 @@ export const importVault = (name, envPath, net) => {
   const path = configPath();
   const vaults = existsSync(path) ? readVaults(path) : {};
   if (Object.hasOwn(vaults, name)) throw new Error(`vault "${name}" is already in ${path}: remove it there first`);
+  const twin = Object.keys(vaults).find((other) => vaults[other]?.vault === vault.vault);
+  if (twin) throw new Error(`${envPath}: V is already vault "${twin}" in ${path}. Is this the right file?`);
   mkdirSync(dirname(path), { recursive: true });
   // Write a new file, then swap it in: a crash cannot leave half a config.
   writeFileSync(`${path}.tmp`, `${JSON.stringify({ ...vaults, [name]: vault }, null, 2)}\n`);

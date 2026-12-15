@@ -29,7 +29,8 @@ export const toBytes32 = (ss58) => u8aToHex(decodeAddress(ss58));
 
 // User-supplied addresses must carry the chain's ss58 prefix; decodeAddress reports the mismatch.
 export const ss58Of = (address) => {
-  decodeAddress(address, false, SS58);
+  // Only the standard spelling: hex would also decode, and one account could then pass as two.
+  if (encodeAddress(decodeAddress(address, false, SS58), SS58) !== address) throw new Error(`${address} is not an ss58 address with prefix ${SS58}`);
   return address;
 };
 

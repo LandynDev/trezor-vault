@@ -415,16 +415,17 @@ const commands = {
     ].join('\n'));
     const api = await connect(opt.net);
     try {
-      const [ofSigner, ofVault] = [await proxiesOf(api, signer), await proxiesOf(api, vault)];
-      const anyOfVault = ofVault.filter((p) => p.isAny);
+      const [ofSigner, ofVault, ofMultisig, ofMirror] = await Promise.all([signer, vault, controller, mirror].map((a) => proxiesOf(api, a)));
       const found = (proxies) => `found: ${proxies.map(delegateLine).join(', ') || 'none'}`;
       const checks = [
         [signers.includes(signer), 'signer is one of signers', ''],
         [ofSigner.length === 1 && ofSigner[0].isAny && ofSigner[0].delegate === mirror, 'the only delegate of signer is the mirror (Any, delay 0)', found(ofSigner)],
-        [anyOfVault.length === 1 && anyOfVault[0].delegate === controller, 'the only Any, delay 0 delegate of vault is the multisig', found(ofVault)],
+        [ofVault.length === 1 && ofVault[0].isAny && ofVault[0].delegate === controller, 'the only delegate of vault is the multisig (Any, delay 0)', found(ofVault)],
+        // A delegate here could act alone in place of the multisig or the Trezor.
+        [!ofMultisig.length, 'multisig has no delegate', found(ofMultisig)],
+        [!ofMirror.length, 'mirror has no delegate', found(ofMirror)],
       ];
       for (const [ok, what, detail] of checks) console.log(ok ? `OK    ${what}` : `FAIL  ${what} ${detail}`);
-      if (ofVault.length > anyOfVault.length) console.log(`WARNING    vault has other delegates. ${found(ofVault)}`);
       for (const [label, account] of [['vault', vault], ['mirror', mirror], ['multisig', controller]]) {
         const { data } = await api.query.system.account(account);
         console.log(`${label.padEnd(10)} ${raoToTao(data.free)} TAO free, ${raoToTao(data.reserved)} TAO reserved`);
