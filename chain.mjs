@@ -54,23 +54,48 @@ export const raoToTao = (rao) => {
   return `${r / RAO}.${(r % RAO).toString().padStart(9, '0')}`;
 };
 
+// The node also says which type a value has, so it can send text in the place of a number.
+// Every value from the node goes through one of these before this tool uses or shows it.
+export const numberOf = (value) => {
+  if (!/^\d{1,39}$/.test(String(value))) throw new Error('refusing: the node sent something else in the place of a number');
+  return BigInt(String(value));
+};
+export const accountOf = (value) => {
+  if (!(value instanceof Uint8Array) || value.length !== 32) throw new Error('refusing: the node sent something else in the place of an account');
+  return encodeAddress(value, SS58);
+};
+const hashText = (value) => {
+  const text = value.toHex();
+  if (!/^0x[0-9a-f]{64}$/.test(text)) throw new Error('refusing: the node sent something else in the place of a hash');
+  return text;
+};
+const openCall = (op) => ({
+  height: Number(numberOf(op.when.height)), index: Number(numberOf(op.when.index)), depositor: accountOf(op.depositor), approvals: [...op.approvals].map(accountOf),
+});
+
+// Free and reserved balance, in rao.
+export const balanceOf = async (api, account) => {
+  const { data } = await api.query.system.account(account);
+  return { free: numberOf(data.free), reserved: numberOf(data.reserved) };
+};
+
 // isAny: full control with no delay.
 export const proxiesOf = async (api, account) => {
   const [proxies] = await api.query.proxy.proxies(account);
   return proxies.map((p) => ({
-    delegate: encodeAddress(p.delegate, SS58),
-    type: proxyTypeOf(p.proxyType.index),
-    delay: p.delay.toNumber(),
-    isAny: p.proxyType.index === PROXY_TYPE_ANY && p.delay.isZero(),
+    delegate: accountOf(p.delegate),
+    type: proxyTypeOf(Number(numberOf(p.proxyType.index))),
+    delay: Number(numberOf(p.delay)),
+    isAny: p.proxyType.index === PROXY_TYPE_ANY && numberOf(p.delay) === 0n,
   }));
 };
 
 export const pendingCalls = async (api, multisig) =>
-  (await api.query.multisig.multisigs.entries(multisig)).map(([key, op]) => ({ callHash: key.args[1].toHex(), op: op.unwrap() }));
+  (await api.query.multisig.multisigs.entries(multisig)).map(([key, op]) => ({ callHash: hashText(key.args[1]), op: openCall(op.unwrap()) }));
 
 export const pendingMultisig = async (api, multisig, callHash) => {
   const entry = await api.query.multisig.multisigs(multisig, callHash);
-  return entry.isSome ? entry.unwrap() : null;
+  return entry.isSome ? openCall(entry.unwrap()) : null;
 };
 
 export const hashOf = (bytes) => blake2AsHex(bytes, 256);
@@ -80,12 +105,12 @@ export const buildAsMulti = async (api, { signers, threshold, signer, bytes }) =
   const multisig = multisigAddress(signers, threshold);
   const callHash = hashOf(bytes);
   const pending = await pendingMultisig(api, multisig, callHash);
-  if (pending && pending.approvals.some((a) => a.eq(decodeAddress(signer))))
+  if (pending && pending.approvals.includes(signer))
     throw new Error(`${signer} already approved ${callHash}`);
   const call = api.tx(api.createType('Call', bytes));
   const info = await call.paymentInfo(multisig);
   const weight = { refTime: info.weight.refTime.toBn(), proofSize: info.weight.proofSize.toBn() };
-  const when = pending ? { height: pending.when.height.toNumber(), index: pending.when.index.toNumber() } : null;
+  const when = pending ? { height: pending.height, index: pending.index } : null;
   const others = otherSignatories(signers, signer);
   const node = api.tx.multisig.asMulti(threshold, others, when, call.method, weight).method.toU8a();
   return { callHash, pending, asMulti: encodeAsMulti({ threshold, others, when, bytes, weight, node }) };
@@ -110,22 +135,22 @@ export const findPureCreated = async (api, blockNumber, spawner, index) => {
   );
   if (!hit) throw new Error(`no PureCreated(Any, index ${index}) for ${spawner} in block ${blockNumber}`);
   return {
-    pure: encodeAddress(hit.event.data.pure, SS58),
+    pure: accountOf(hit.event.data.pure),
     height: Number(blockNumber),
-    extIndex: hit.phase.asApplyExtrinsic.toNumber(),
-    index: hit.event.data.disambiguationIndex.toNumber(),
+    extIndex: Number(numberOf(hit.phase.asApplyExtrinsic)),
+    index,
   };
 };
 
 // The pending entry stores only the call hash; the opener's as_multi extrinsic carries the full call. Returns its bytes.
-export const findOpenedCall = async (api, when, callHash) => {
+export const findOpenedCall = async (api, { height, index }, callHash) => {
   let block;
   try {
-    ({ block } = await api.rpc.chain.getBlock(await api.rpc.chain.getBlockHash(when.height)));
+    ({ block } = await api.rpc.chain.getBlock(await api.rpc.chain.getBlockHash(height)));
   } catch {
     return null; // The node no longer keeps that block.
   }
-  const opener = block.extrinsics[when.index.toNumber()];
+  const opener = block.extrinsics[index];
   if (!opener || !api.tx.multisig.asMulti.is(opener.method)) return null;
   const bytes = opener.method.args[3].toU8a();
   return hashOf(bytes) === callHash ? bytes : null;

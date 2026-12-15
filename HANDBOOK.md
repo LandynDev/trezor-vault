@@ -59,7 +59,9 @@ N = vault number (1, 2, 3). Mainnet is the default.
 | `price limit … worse than the price now` or `… the recent average price` | The limit does not protect you. Someone can push the price before you sign. Compare the price with a second source. If it does not match, do not sign. |
 | `changes who controls the account` | Normal only when you replace a delegate. |
 
-After you sign, the output must show `"result":"Ok"`.
+After you sign, the output must show `result     Ok`.
+
+The link to open must start with exactly `http://127.0.0.1:` and a port number. Read the summary again on that page.
 
 Two things are only the node's word. A lying node can fake them without a `WARNING`:
 
@@ -145,7 +147,7 @@ If all vaults use the same btcli wallet, one line is enough: `VAULT_WALLET=<btcl
 
 1. btcli computer: `vault-1 wallet transfer --dest <V of v1.env> --amount 0.01`. The vault pays itself, so no funds leave it.
 2. Trezor computer: `vault approve 1`. Check the summary (see "Before you sign"). Open the printed URL in the browser with MetaMask and sign on the Trezor.
-3. The output must show `"result":"Ok"`. `vault info 1` must show no open call.
+3. The output must show `result     Ok`. `vault info 1` must show no open call.
 4. Do the same for vaults 2 and 3.
 
 ## Rare tasks
@@ -168,7 +170,7 @@ The new multisig removes the old one. This proves that the new one works before 
 2. btcli computer: `vault-1 proxy add --delegate <new M> --proxy-type Any --delay 0`. Trezor computer: `vault approve 1`. The `WARNING` is expected. Compare every character of the address.
 3. Trezor computer: delete the `"1"` entry in `~/.trezor-vault/vaults.json`, then `vault import 1 ~/v1-new.env`.
 4. btcli computer: `btcli multisig remove multisig-1`, then `vault import 1 ~/v1-new.env`. Set `VAULT_WALLET_1` if the btcli wallet changed, and open a new terminal.
-5. btcli computer: `vault-1 proxy remove --delegate <old M> --proxy-type Any --delay 0`. Trezor computer: `vault approve 1`. If this fails, the new multisig does not work: import the old env file again. The old multisig still controls the vault.
+5. btcli computer: `vault-1 proxy remove --delegate <old M> --proxy-type Any --delay 0`. Trezor computer: `vault approve 1`. If this fails, the new multisig does not work, but it still has control of the vault. Remove it with the old one: delete the `"1"` entry again, run `btcli multisig remove multisig-1`, import the old `v1.env` on both computers, then do this step with `--delegate <new M>`.
 6. Trezor computer: `vault check 1` shows `OK` on every line.
 
 ## Errors

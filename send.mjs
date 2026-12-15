@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { JsonRpcProvider, getAddress } from 'ethers';
 import { NETWORKS } from './chain.mjs';
-import { oneLine, print } from './terminal.mjs';
+import { print } from './terminal.mjs';
 
 const PAGE = readFileSync(new URL('./send.html', import.meta.url), 'utf8');
 
@@ -13,18 +13,22 @@ const provider = (net) => new JsonRpcProvider(NETWORKS[net].rpc, NETWORKS[net].c
 // The mined tx must be exactly the job: a forged hash posted to /tx is rejected here.
 const confirmMined = async (net, hash, job) => {
   const rpc = provider(net);
-  const receipt = await rpc.waitForTransaction(hash);
-  const tx = await rpc.getTransaction(hash);
+  const unknown = () => {
+    throw new Error(`the Trezor signed and the transaction was sent, but its result is UNKNOWN. Look at the vault on a block explorer before you sign again. evm tx ${hash}`);
+  };
+  const receipt = await rpc.waitForTransaction(hash, 1, 180_000).catch(unknown);
+  const tx = await rpc.getTransaction(hash).catch(unknown) ?? unknown();
   const same = getAddress(tx.from) === getAddress(job.from) && tx.to?.toLowerCase() === job.to.toLowerCase() && tx.data.toLowerCase() === job.data.toLowerCase() && Number(tx.chainId) === job.chainId && tx.value === 0n;
   if (!same) throw new Error(`tx ${hash} does not match the job (from/to/data/chain/value)`);
   if (receipt.status !== 1) throw new Error(`evm tx reverted: ${hash}`);
   return receipt;
 };
 
+// summary: a list of lines.
 export const send = ({ net, from, to, data, summary }) =>
   new Promise((resolve, reject) => {
     const token = randomBytes(16).toString('hex');
-    const job = { chainId: NETWORKS[net].chainId, from: getAddress(from), to, data, value: '0x0', summary };
+    const job = { chainId: NETWORKS[net].chainId, from: getAddress(from), to, data, value: '0x0', summary: summary.join('\n') };
     const server = createServer((req, res) => {
       if (req.method === 'GET' && req.url === `/${token}`) {
         res.writeHead(200, { 'content-type': 'text/html' });
@@ -38,7 +42,7 @@ export const send = ({ net, from, to, data, summary }) =>
           server.close();
           try {
             const { hash } = JSON.parse(body);
-            print(oneLine(`evm tx ${hash}`));
+            print(`evm tx ${hash}`);
             resolve(await confirmMined(net, hash, job));
           } catch (e) {
             reject(e);

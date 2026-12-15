@@ -69,7 +69,7 @@ vault_import() {
     [[ ${!key} =~ ^5[1-9A-HJ-NP-Za-km-z]{47}$ ]] || { echo "$file: $key must be set once, to an ss58 address" >&2; return 1; }
   done
   # Newer btcli versions make another kind of multisig address unless you ask for the standard one.
-  [[ $(${VAULT_BTCLI:-btcli} multisig add --help 2>&1) == *--account-mode* ]] && mode=(--account-mode legacy)
+  [[ $(COLUMNS=200 ${VAULT_BTCLI:-btcli} multisig add --help 2>&1) == *--account-mode* ]] && mode=(--account-mode legacy)
   out=$(${VAULT_BTCLI:-btcli} --json multisig add "multisig-$n" --threshold 2 --signatories "$R,$T,$B" "${mode[@]}" 2>&1) || { echo "$out" >&2; return 1; }
   if [[ $out != *"\"multisig_address\": \"$M\""* ]]; then
     ${VAULT_BTCLI:-btcli} multisig remove "multisig-$n" >/dev/null

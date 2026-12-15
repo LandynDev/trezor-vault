@@ -1,15 +1,15 @@
 import { format } from 'node:util';
 
-// Text from the node must not move the cursor, hide text or start a new line.
-export const oneLine = (text) => text.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, '?');
+// No control codes, no hidden characters, no new lines.
+export const oneLine = (text) => String(text).replace(/[\p{C}\p{Zl}\p{Zp}]/gu, '?');
 
-// Errors, results and library logs can hold text that the node wrote: it must not pass for the page to open.
-export const fromOutside = (text) => oneLine(text).replaceAll('://', ': ');
+// For text that the node can write (errors, library logs). It must not pass for a summary, or for the page to open.
+export const fromOutside = (text) => oneLine(text).replace(/\p{Zs}+/gu, ' ').replaceAll('://', ': ').slice(0, 600);
 
 const write = console.log.bind(console);
 
-// The only way this tool writes to the terminal.
-export const print = (text) => write(text.split('\n').map(oneLine).join('\n'));
+// The only way this tool writes to the terminal. Each item is exactly 1 line, so no value inside an item can add one.
+export const print = (...lines) => lines.forEach((line) => write(oneLine(line)));
 
 // Libraries log text from the node, for example the reason it closes a connection.
 let muted = false;

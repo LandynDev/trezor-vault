@@ -3,10 +3,9 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { hexToU8a } from '@polkadot/util';
-import { encodeAddress } from '@polkadot/util-crypto';
 import {
-  PROXY_PRECOMPILE, PROXY_TYPE_ANY, SS58, buildAsMulti, connect, createPureProxyData,
-  findOpenedCall, findPureCreated, hashOf, mirrorOf, multisigAddress, pendingCalls, proxiesOf, proxyCallData,
+  PROXY_PRECOMPILE, PROXY_TYPE_ANY, accountOf, balanceOf, buildAsMulti, connect, createPureProxyData,
+  findOpenedCall, findPureCreated, hashOf, mirrorOf, multisigAddress, numberOf, pendingCalls, proxiesOf, proxyCallData,
   raoToTao, ss58Of, taoToRao,
 } from './chain.mjs';
 import { importVault, loadVault, vaultFlags } from './config.mjs';
@@ -50,7 +49,7 @@ const { positionals, values: opt } = parseArgs({
 // Only the usage text may have more than one line: an error can hold text from the node.
 process.on('uncaughtException', ({ message }) => {
   const usage = message.endsWith(`\n\n${USAGE}`) ? `\n\n${USAGE}` : '';
-  print(`Error: ${fromOutside(message.slice(0, message.length - usage.length))}${usage}`);
+  print(`Error: ${fromOutside(message.slice(0, message.length - usage.length))}`, ...usage.split('\n').slice(1));
   process.exit(1);
 });
 
@@ -228,23 +227,26 @@ const describe = async (api, calls, { controller, vault, labels }) => {
   ];
 };
 
-const pendingLine = async (api, { callHash, op }, { controller, labels }) => {
-  const bytes = await findOpenedCall(api, op.when, callHash);
-  const head = `- hash ${callHash} opened at ${op.when.height}-${op.when.index} by ${labelled(encodeAddress(op.depositor, SS58), labels)}, ${op.approvals.length} approvals`;
-  if (!bytes) return `${head}\n  call data not found on chain`;
+const pendingLines = async (api, { callHash, op }, { controller, labels }) => {
+  const bytes = await findOpenedCall(api, op, callHash);
+  const head = `- hash ${callHash} opened at ${op.height}-${op.index} by ${labelled(op.depositor, labels)}, ${op.approvals.length} approvals`;
+  if (!bytes) return [head, '  call data not found on chain'];
   try {
     const calls = decodeCall(api, bytes, controller);
-    return [head, ...plainLines(calls, labels), callLines(calls, labels).map((line) => line.trim()).join(' > ')].join('\n  ');
+    return [head, ...plainLines(calls, labels).map((line) => `  ${line}`), `  ${callLines(calls, labels).map((line) => line.trim()).join(' > ')}`];
   } catch (e) {
-    return `${head}\n  ${oneLine(e.message)}`;
+    return [head, `  ${fromOutside(e.message)}`];
   }
 };
 
+// Names in the metadata are the node's words: only plain identifiers pass.
+const words = (...names) => names.filter((name) => /^\w{1,64}$/.test(name)).join('.') || 'unknown error';
+
 // Names a module error (pallet.Error) when the runtime knows it.
 const errorText = (api, error) => {
-  if (!error.isModule) return fromOutside(error.toString());
+  if (!error.isModule) return words(error.type, error.value?.type);
   const { section, name } = api.registry.findMetaError(error.asModule);
-  return fromOutside(`${section}.${name}`);
+  return words(section, name);
 };
 
 const UTILITY_FAILURES = ['BatchInterrupted', 'ItemFailed', 'BatchCompletedWithErrors'];
@@ -252,34 +254,46 @@ const UTILITY_FAILURES = ['BatchInterrupted', 'ItemFailed', 'BatchCompletedWithE
 const isDispatchError = (field) => typeof field.isModule === 'boolean';
 
 const failureText = (api, { section, method, data }) =>
-  fromOutside(`${section}.${method} ${data.map((field) => (field.isErr ? errorText(api, field.asErr) : isDispatchError(field) ? errorText(api, field) : field.toString())).join(' ')}`.trim());
+  [words(section, method), ...data.flatMap((field) => (field.isErr ? errorText(api, field.asErr) : isDispatchError(field) ? errorText(api, field) : []))].join(' ');
 
 // Returns true when this signature executed the call.
 const reportMultisig = async (api, blockNumber, { controller, signer, callHash }) => {
   const events = await (await api.at(await api.rpc.chain.getBlockHash(blockNumber))).query.system.events();
   const mine = events.filter(({ event }) =>
-    event.section === 'multisig' && event.data.multisig && encodeAddress(event.data.multisig, SS58) === controller &&
+    event.section === 'multisig' && event.data.multisig && accountOf(event.data.multisig) === controller &&
     event.data.approving?.eq(signer) && event.data.callHash.toHex() === callHash);
   if (!mine.length) throw new Error(`no multisig event for ${controller} by ${signer} in block ${blockNumber}`);
-  for (const { event } of mine) print(fromOutside(`${event.method} ${JSON.stringify(event.data.toHuman())}`));
   const failed = mine.find(({ event }) => api.events.multisig.MultisigExecuted.is(event) && event.data.result.isErr);
   if (failed) throw new Error(`vault call executed but FAILED: ${errorText(api, failed.event.data.result.asErr)}`);
   // A failed inner call still yields MultisigExecuted Ok; an Err result or a utility failure event carries the error.
   const failures = events.filter(({ phase, event }) =>
     phase.eq(mine[0].phase) && (event.data.some((field) => field.isErr === true) || (event.section === 'utility' && UTILITY_FAILURES.includes(event.method))));
   if (failures.length) throw new Error(`inner call FAILED: ${failures.map(({ event }) => failureText(api, event)).join('; ')}`);
-  return mine.some(({ event }) => api.events.multisig.MultisigExecuted.is(event));
+  const executed = mine.some(({ event }) => api.events.multisig.MultisigExecuted.is(event));
+  if (executed) print('', 'result     Ok: the call was executed');
+  return executed;
+};
+
+// A node that stops answering must not leave a half screen that looks as if it waits for you.
+let deadline;
+const connectWithDeadline = async (late) => {
+  clearTimeout(deadline);
+  deadline = setTimeout(() => {
+    throw new Error(late);
+  }, 60_000);
+  return connect(opt.net);
 };
 
 // Shows the summary and waits for the Trezor. The node is disconnected first, so it cannot change the screen while you read.
 // Returns the receipt and a new connection.
 const showAndSend = async (api, { from, data, summary }) => {
+  clearTimeout(deadline);
   muteLibraries(true);
   await api.disconnect();
-  print(summary);
+  print(...summary);
   const receipt = await send({ net: opt.net, from, to: PROXY_PRECOMPILE, data, summary });
   muteLibraries(false);
-  return { receipt, after: await connect(opt.net) };
+  return { receipt, after: await connectWithDeadline('the Trezor signed and the transaction was mined, but the node does not give the result. Look at the vault on a block explorer before you sign again') };
 };
 
 // Shows the summary, sends as_multi through the Trezor, then checks the result.
@@ -300,10 +314,10 @@ const signAsMulti = async (api, { from, signer, signers, threshold, reals, bytes
     `signers    ${signers.join(', ')}`,
     `signing as ${signer} (trezor-signer)`,
     `action     ${action} (${approvals}/${threshold} approvals before this)`,
-    `timepoint  ${pending ? `${pending.when.height}-${pending.when.index}` : 'none (opens new call)'}`,
+    `timepoint  ${pending ? `${pending.height}-${pending.index}` : 'none (opens new call)'}`,
     `call hash  ${callHash}   <- must match the other signer`,
     ...callSummary,
-  ].filter(Boolean).map(oneLine).join('\n');
+  ].filter(Boolean).map(oneLine);
   const { receipt, after } = await showAndSend(api, { from, data: proxyCallData(signer, asMulti), summary });
   const executed = await reportMultisig(after, receipt.blockNumber, { controller, signer, callHash });
   return { executed, receipt, after, approvals: approvals + 1 };
@@ -317,27 +331,27 @@ const commands = {
   'create-signer': async () => {
     const from = need('from');
     const spawner = mirrorOf(from);
-    const api = await connect(opt.net);
+    const api = await connectWithDeadline('the node does not answer. Nothing was signed');
     try {
-      const summary = `create trezor-signer (pure proxy, type Any, delay 0, index ${opt.index})\nspawner mirror ${spawner}`;
+      const summary = [`create trezor-signer (pure proxy, type Any, delay 0, index ${Number(opt.index)})`, `spawner mirror ${spawner}`];
       const { receipt, after } = await showAndSend(api, { from, data: createPureProxyData(Number(opt.index)), summary });
       const pure = await findPureCreated(after, receipt.blockNumber, spawner, Number(opt.index));
       await assertAnyDelegate(after, pure.pure, spawner);
-      print('\nRECORD THIS (needed to kill it later):');
-      print(JSON.stringify({ trezorSigner: pure.pure, spawner, h160: from, ...pure }, null, 2));
+      print('', 'RECORD THIS (needed to kill it later):');
+      print(...JSON.stringify({ trezorSigner: pure.pure, spawner, h160: from, ...pure }, null, 2).split('\n'));
     } finally {
       await api.disconnect();
     }
   },
 
   pending: async () => {
-    const api = await connect(opt.net);
+    const api = await connectWithDeadline('the node does not answer. Nothing was signed');
     try {
       const multisig = multisigAddress(signersOpt(), thresholdOpt());
       const open = await pendingCalls(api, multisig);
       print(`multisig ${multisig}: ${open.length} pending`);
       for (const { callHash, op } of open)
-        print(`- hash ${callHash} opened at ${op.when.height}-${op.when.index} by ${encodeAddress(op.depositor, SS58)}, ${op.approvals.length} approvals`);
+        print(`- hash ${callHash} opened at ${op.height}-${op.index} by ${op.depositor}, ${op.approvals.length} approvals`);
     } finally {
       await api.disconnect();
     }
@@ -346,11 +360,10 @@ const commands = {
   delegates: async ([account]) => {
     if (!account) throw new Error(`<ss58> is required\n\n${USAGE}`);
     const real = ss58Of(account);
-    const api = await connect(opt.net);
+    const api = await connectWithDeadline('the node does not answer. Nothing was signed');
     try {
       const proxies = await proxiesOf(api, real);
-      const { data } = await api.query.system.account(real);
-      print(`${real}: ${raoToTao(data.free)} TAO free, ${proxies.length} delegates`);
+      print(`${real}: ${raoToTao((await balanceOf(api, real)).free)} TAO free, ${proxies.length} delegates`);
       for (const p of proxies) print(`- ${delegateLine(p)}`);
     } finally {
       await api.disconnect();
@@ -370,7 +383,7 @@ const commands = {
     if (kind === 'create-vault' && real) throw new Error('--create-vault is not allowed with --proxy-for');
     if (kind.endsWith('-delegate') && !real) throw new Error(`--${kind} requires --proxy-for`);
     const controller = multisigAddress(signers, threshold);
-    const api = await connect(opt.net);
+    const api = await connectWithDeadline('the node does not answer. Nothing was signed');
     try {
       const inner = innerCalls[kind](api);
       const bytes = real ? encodeProxy(real, inner) : inner;
@@ -379,11 +392,11 @@ const commands = {
       const callSummary = await describe(api, calls, { controller, vault: real, labels: labelsOf({ vault: real, controller, signers, signer }) });
       const { executed, receipt, after } = await signAsMulti(api, { from, signer, signers, threshold, reals, bytes, callSummary, mayOpen: true });
       if (kind !== 'create-vault') return;
-      if (!executed) return print('\nvault not created yet: RECORD THIS prints for the executing signer');
+      if (!executed) return print('', 'vault not created yet: RECORD THIS prints for the executing signer');
       const { pure: vault, ...created } = await findPureCreated(after, receipt.blockNumber, controller, Number(opt.index));
       await assertAnyDelegate(after, vault, controller);
-      print('\nRECORD THIS (needed to kill it later):');
-      print(JSON.stringify({ vault, controller, ...created }, null, 2));
+      print('', 'RECORD THIS (needed to kill it later):');
+      print(...JSON.stringify({ vault, controller, ...created }, null, 2).split('\n'));
     } finally {
       await api.disconnect();
     }
@@ -398,29 +411,29 @@ const commands = {
     const vault = opt['proxy-for'] && ss58Of(opt['proxy-for']);
     const controller = multisigAddress(signers, threshold);
     const labels = labelsOf({ vault, controller, signers, signer });
-    const api = await connect(opt.net);
+    const api = await connectWithDeadline('the node does not answer. Nothing was signed');
     try {
       const open = await pendingCalls(api, controller);
       if (!open.length) return print(`multisig ${controller}: no pending calls`);
       const wanted = opt.hash ? open.filter((p) => p.callHash === opt.hash.toLowerCase()) : open;
       if (wanted.length !== 1) {
         print(`multisig ${controller}: ${open.length} pending`);
-        for (const p of open) print(await pendingLine(api, p, { controller, labels }));
+        for (const p of open) print(...await pendingLines(api, p, { controller, labels }));
         throw new Error(wanted.length ? 'more than one pending call: run again with --hash <0x…>' : `no pending call with hash ${opt.hash}`);
       }
       const [{ callHash, op }] = wanted;
-      const bytes = opt.call ? hexToU8a(opt.call) : await findOpenedCall(api, op.when, callHash);
-      if (!bytes) throw new Error(`the call data of ${callHash} was not found on chain (block ${op.when.height}, extrinsic ${op.when.index}). Possible causes: the call is older than this node keeps (about 10 hours on mainnet), the opener used the MEV shield, used approve_as_multi (hash only), or is a Trezor signer (the call is inside an EVM transaction). Pass --call <0xhex>, or cancel the call and open it again with btcli and --no-mev-shield.`);
+      const bytes = opt.call ? hexToU8a(opt.call) : await findOpenedCall(api, op, callHash);
+      if (!bytes) throw new Error(`the call data of ${callHash} was not found on chain (block ${op.height}, extrinsic ${op.index}). Possible causes: the call is older than this node keeps (about 10 hours on mainnet), the opener used the MEV shield, used approve_as_multi (hash only), or is a Trezor signer (the call is inside an EVM transaction). Pass --call <0xhex>, or cancel the call and open it again with btcli and --no-mev-shield.`);
       if (hashOf(bytes) !== callHash) throw new Error(`--call has hash ${hashOf(bytes)}; the pending call is ${callHash}`);
       const calls = decodeCall(api, bytes, controller);
       const reals = await checkAccounts(api, { from, signer, controller, calls });
-      const opener = `${labelled(encodeAddress(op.depositor, SS58), labels)} at ${op.when.height}-${op.when.index}`;
+      const opener = `${labelled(op.depositor, labels)} at ${op.height}-${op.index}`;
       const callSummary = [
         `source     ${opt.call ? '--call' : 'read from the chain'}: its hash equals the pending call hash (opened by ${opener})`,
         ...await describe(api, calls, { controller, vault, labels }),
       ];
       const { executed, approvals } = await signAsMulti(api, { from, signer, signers, threshold, reals, bytes, callSummary });
-      if (!executed) print(`\napproved, NOT executed: ${approvals}/${threshold} approvals. Another signer must approve.`);
+      if (!executed) print('', `approved, NOT executed: ${approvals}/${threshold} approvals. Another signer must approve.`);
     } finally {
       await api.disconnect();
     }
@@ -431,22 +444,22 @@ const commands = {
     const signers = signersOpt();
     const controller = multisigAddress(signers, thresholdOpt());
     const labels = labelsOf({ vault, controller, signers, signer: opt.signer });
-    const api = await connect(opt.net);
+    const api = await connectWithDeadline('the node does not answer. Nothing was signed');
     try {
       const proxies = await proxiesOf(api, vault);
-      const { data } = await api.query.system.account(vault);
-      print(`vault ${vault}: ${raoToTao(data.free)} TAO free, ${raoToTao(data.reserved)} TAO reserved, ${proxies.length} delegates`);
+      const { free, reserved } = await balanceOf(api, vault);
+      print(`vault ${vault}: ${raoToTao(free)} TAO free, ${raoToTao(reserved)} TAO reserved, ${proxies.length} delegates`);
       for (const p of proxies) print(`- ${labelled(p.delegate, labels)} (${p.type}, delay ${p.delay})`);
       const stakes = await api.call.stakeInfoRuntimeApi?.getStakeInfoForColdkey?.(vault);
       if (!stakes) print('stake: not available on this chain');
       else {
-        const held = stakes.filter((s) => s.stake.toString() !== '0');
+        const held = [...stakes].map((s) => ({ netuid: numberOf(s.netuid), hotkey: accountOf(s.hotkey), amount: numberOf(s.stake) })).filter((s) => s.amount);
         print(`stake: ${held.length} positions`);
-        for (const s of held) print(`- netuid ${s.netuid} hotkey ${labelled(encodeAddress(s.hotkey, SS58), labels)}: ${raoToTao(s.stake.toString())} ${Number(s.netuid) === 0 ? 'TAO' : 'alpha'}`);
+        for (const s of held) print(`- netuid ${s.netuid} hotkey ${labelled(s.hotkey, labels)}: ${raoToTao(s.amount)} ${s.netuid === 0n ? 'TAO' : 'alpha'}`);
       }
       const open = await pendingCalls(api, controller);
       print(`multisig ${controller}: ${open.length} pending`);
-      for (const p of open) print(await pendingLine(api, p, { controller, labels }));
+      for (const p of open) print(...await pendingLines(api, p, { controller, labels }));
     } finally {
       await api.disconnect();
     }
@@ -467,7 +480,7 @@ const commands = {
     const vault = ss58Of(need('proxy-for'));
     const mirror = mirrorOf(from);
     const controller = multisigAddress(signers, threshold);
-    print([
+    print(
       `net        ${opt.net}`,
       `trezor     ${from} (EVM address of the Trezor)`,
       `mirror     ${mirror} (ss58 mirror of trezor; pays the fees)`,
@@ -476,8 +489,8 @@ const commands = {
       `threshold  ${threshold} of ${signers.length}`,
       `multisig   ${controller} (from signers and threshold)`,
       `vault      ${vault} (pure proxy that holds the funds)`,
-    ].join('\n'));
-    const api = await connect(opt.net);
+    );
+    const api = await connectWithDeadline('the node does not answer. Nothing was signed');
     try {
       const [ofSigner, ofVault, ofMultisig, ofMirror] = await Promise.all([signer, vault, controller, mirror].map((a) => proxiesOf(api, a)));
       const others = signers.filter((s) => s !== signer);
@@ -494,8 +507,8 @@ const commands = {
       ];
       for (const [ok, what, detail] of checks) print(ok ? `OK    ${what}` : `FAIL  ${what} ${detail}`);
       for (const [label, account] of [['vault', vault], ['mirror', mirror], ['multisig', controller]]) {
-        const { data } = await api.query.system.account(account);
-        print(`${label.padEnd(10)} ${raoToTao(data.free)} TAO free, ${raoToTao(data.reserved)} TAO reserved`);
+        const { free, reserved } = await balanceOf(api, account);
+        print(`${label.padEnd(10)} ${raoToTao(free)} TAO free, ${raoToTao(reserved)} TAO reserved`);
       }
       if (checks.some(([ok]) => !ok)) throw new Error('check FAILED');
     } finally {
@@ -517,7 +530,7 @@ const VAULT_COMMANDS = ['approve', 'info', 'check', 'config-check'];
 const [cmd, ...rest] = positionals;
 const wantsHelp = opt.help || cmd === 'help' || !cmd;
 if (wantsHelp || !commands[cmd]) {
-  print(USAGE);
+  print(...USAGE.split('\n'));
   process.exit(wantsHelp ? 0 : 1);
 }
 if (VAULT_COMMANDS.includes(cmd) && rest.length) {
