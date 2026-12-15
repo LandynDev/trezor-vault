@@ -32,7 +32,7 @@ N = vault number (1, 2, 3). Mainnet is the default.
 | Unstake everything | `vault-1 stake unstake-all --all-hotkeys` |
 | Stake move | `vault-1 stake move --origin-hotkey <hotkey> --dest-hotkey <hotkey> --origin-netuid <netuid> --dest-netuid <netuid> --amount <alpha>` |
 | Stake transfer to another coldkey | `vault-1 stake transfer --dest <coldkey> --hotkey <hotkey> --origin-netuid <netuid> --dest-netuid <netuid> --amount <alpha>` |
-| Any other btcli command | `vault-1 <command>` |
+| Any other btcli command that signs | `vault-1 <command>` |
 | List open calls | `vault-1 pending` |
 | This list in the terminal | `vault-1 help` |
 | Flags of one command | `vault-1 stake add --help` |
@@ -88,6 +88,8 @@ After you sign, the output must show `"result":"Ok"`.
 VAULT_WALLET=<btcli wallet>
 source ~/rpi.sh
 ```
+
+For read commands use plain btcli, for example `btcli stake list --coldkey vault-1`.
 
 This gives the commands `vault-1`, `vault-2`, `vault-3` and `vault-help`. If a vault uses another btcli wallet, add `VAULT_WALLET_2=<btcli wallet 2>`.
 
