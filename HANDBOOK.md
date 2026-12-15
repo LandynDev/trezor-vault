@@ -54,13 +54,19 @@ N = vault number (1, 2, 3). Mainnet is the default.
 | `WARNING` | Means |
 | --- | --- |
 | `unknown address` | The address has no label or name. Compare every character. |
-| `UNKNOWN CALL` | Shown only with `--allow-unknown`. The tool cannot read this call itself, and it can move funds. Do not sign unless you trust both the btcli computer and the node. |
 | `ONE key controls that account` | The funds go to one signer, not to the multisig. |
 | `no price limit` | The stake trades at any price. Normal for `unstake-all` and for a move to another subnet. |
 | `price limit … worse than the price now` or `… the recent average price` | The limit does not protect you. Someone can push the price before you sign. Compare the price with a second source. If it does not match, do not sign. |
 | `changes who controls the account` | Normal only when you replace a delegate. |
 
 After you sign, the output must show `"result":"Ok"`.
+
+Two things are only the node's word. A lying node can fake them without a `WARNING`:
+
+| What | Do |
+| --- | --- |
+| The price | Before each stake trade, compare the price limit in the `does` line with the price on a website that you open yourself |
+| The result | After a large action, look at the vault address on a block explorer. A fake result cannot change what you signed. |
 
 ## One-time setup
 
@@ -177,8 +183,7 @@ The new multisig removes the old one. This proves that the new one works before 
 | `inner call FAILED: …` | The call failed, so nothing moved. Read the error name. |
 | `utility.BatchInterrupted` / `ItemFailed` | Part of a batch ran. Check `vault info N`. |
 | `must have exactly one proxy`, `is not an Any, delay 0 delegate`, `check FAILED` | Stop. Do not sign. Compare the addresses with your papers. |
-| `refusing: this tool does not know the call …` | Only transfers, stake calls, delegate changes and batches of these are known. For any other call that you opened yourself: `vault approve N --allow-unknown`, and read the `UNKNOWN CALL` row above. |
-| `refusing: the multisig that signs cannot remove itself` | See "Replace a vault delegate". |
-| `refusing: a batch holds a call that this tool does not know` | Open that call alone, not in a batch. |
+| `refusing: this tool cannot read the call with number …` | Only transfers, stake calls, delegate changes and batches of these can be signed. There is no way around this: only the node could say what another call does, and a node can lie. To add a call, add its layout to `pinned.mjs` from the chain source. |
+| `refusing: … cannot remove itself` | See "Replace a vault delegate". |
 | `refusing: the node describes … differently` | Do not sign. The node lies, or a runtime upgrade changed the call and this tool needs an update. |
 | `evm tx reverted` | The mirror needs TAO for fees (`vault check N` shows it) |

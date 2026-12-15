@@ -117,66 +117,6 @@ export const findPureCreated = async (api, blockNumber, spawner, index) => {
   };
 };
 
-const isCall = (value) => value?.callIndex instanceof Uint8Array && !!value.section;
-const isAccount = (value) => value instanceof Uint8Array && value.length === 32 && value.toRawType?.() === 'AccountId';
-
-const plain = (value) => {
-  const json = value.toJSON();
-  return typeof json === 'string' && json ? json : JSON.stringify(json);
-};
-
-// Renders a value in full, by type. Reports every account id and every call inside it.
-const render = (value, found, label) => {
-  const all = (items) => items.map((item) => render(item, found, label)).join(', ');
-  if (isCall(value)) return found.calls.push(value) && '<call below>';
-  if (isAccount(value)) {
-    const address = encodeAddress(value, SS58);
-    found.addresses.push(address);
-    return label(address);
-  }
-  // Enum first: a variant with no payload also reports isNone.
-  if (typeof value.type === 'string' && typeof value.index === 'number' && value.value?.toRawType) {
-    if (value.type === 'Id' && isAccount(value.value)) return render(value.value, found, label);
-    return value.isBasic || value.value.toRawType() === 'Null' ? value.type : `${value.type}(${render(value.value, found, label)})`;
-  }
-  if (value.isNone === true) return 'null';
-  // Option, Compact and decoded wrappers hold one value.
-  if (typeof value.unwrap === 'function' && value.isDecoded !== false) return render(value.unwrap(), found, label);
-  if (value instanceof Map) return `{${[...value].map(([key, item]) => `${typeof key === 'string' ? key : render(key, found, label)}: ${render(item, found, label)}`).join(', ')}}`;
-  if (value instanceof Set || Array.isArray(value)) return `[${all([...value])}]`;
-  return plain(value);
-};
-
-// args: one entry per argument that is not purely calls, shown in full. calls: every call nested in the arguments.
-// Balances show as 9-decimal units and raw.
-export const callParts = (call, label = (address) => address) => {
-  const calls = [];
-  // Root (netuid 0) stake is TAO. The limit price of a swap or move is an alpha ratio: shown raw.
-  const fromRoot = call.args.some((arg, i) => /^(origin)?netuid$/i.test(call.meta.args[i].name) && arg.toString() === '0');
-  const hasRatioLimit = /^(swap|move)Stake/.test(call.method);
-  const args = call.args.flatMap((arg, i) => {
-    const { name, type, typeName } = call.meta.args[i];
-    const hint = `${typeName} ${name}`;
-    const found = { calls, addresses: [] };
-    const isRatio = hasRatioLimit && name.eq('limitPrice');
-    const isBalance = !isRatio && /^(Compact<)?u(64|128)>?$/.test(type.toString()) && /balance|currency|amount|value|price/i.test(hint);
-    const text = isBalance
-      ? `${raoToTao(arg.toString())} ${/alpha|unstaked/i.test(hint) && !fromRoot ? 'alpha' : 'TAO'} (${arg.toString()} rao)`
-      : render(arg, found, label);
-    const onlyCalls = isCall(arg) || (Array.isArray(arg) && arg.length > 0 && arg.every(isCall));
-    return onlyCalls ? [] : [{ name: name.toString(), text, addresses: found.addresses }];
-  });
-  return { args, calls };
-};
-
-export const callName = (call) => `${call.section}.${call.method}`;
-
-// The call as the node reads it, then every call nested in it, each with its depth.
-export function* callTree(call, depth = 0) {
-  yield { call, depth };
-  for (const child of callParts(call).calls) yield* callTree(child, depth + 1);
-}
-
 // The pending entry stores only the call hash; the opener's as_multi extrinsic carries the full call. Returns its bytes.
 export const findOpenedCall = async (api, when, callHash) => {
   let block;
@@ -186,7 +126,7 @@ export const findOpenedCall = async (api, when, callHash) => {
     return null; // The node no longer keeps that block.
   }
   const opener = block.extrinsics[when.index.toNumber()];
-  for (const { call } of opener ? callTree(opener.method) : [])
-    if (api.tx.multisig.asMulti.is(call) && hashOf(call.args[3].toU8a()) === callHash) return call.args[3].toU8a();
-  return null;
+  if (!opener || !api.tx.multisig.asMulti.is(opener.method)) return null;
+  const bytes = opener.method.args[3].toU8a();
+  return hashOf(bytes) === callHash ? bytes : null;
 };

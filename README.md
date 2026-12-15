@@ -47,7 +47,7 @@ One-time: `alias vault='node ~/trezor-vault/vault.mjs'` in `~/.bashrc`, and `~/.
 | `vault sign … --create-vault [--index 0]` | Spawn a pure proxy that the multisig controls. Record the printed height, extIndex and index. |
 | `vault sign … --proxy-for <ss58> …` | Run the call as that pure proxy (`Proxy.proxy` inside `as_multi`, same call hash as btcli) |
 | `vault sign … --proxy-for <ss58> --add-delegate <ss58>` | Add an Any, delay 0 delegate to the pure proxy |
-| `vault sign … --proxy-for <ss58> --remove-delegate <ss58>` | Remove one. Refuses the last Any, delay 0 delegate, and the multisig that signs. |
+| `vault sign … --proxy-for <ss58> --remove-delegate <ss58>` | Remove one. A delegate cannot remove itself, so one always stays. |
 | `… --vault N` | Fill `--net --from --signer --signers --threshold --proxy-for` from the config. A flag that differs from the config is an error. `--vault` always fills `--proxy-for`, so use the explicit flags for `sign --create-vault`. |
 
 Config file, one entry per vault:
@@ -66,9 +66,9 @@ On the btcli computer, `rpi.sh` gives `vault-N <btcli command>`: btcli with `-w 
 
 | Check | Why |
 | --- | --- |
-| `pinned.mjs` reads the raw bytes of the common calls and builds `as_multi` itself. For those calls, the action shown and the checks of the call use only that. Delegates, open calls and the current price are still the node's word: use your own node if you do not trust a public one. The tool refuses to sign when the node describes a call differently. | The node supplies the decoder, so a lying node could show a theft as a small transfer |
+| `pinned.mjs` reads the raw bytes of the common calls and builds `as_multi` itself. For those calls, the action shown and the checks of the call use only that. Delegates, open calls, prices and the result are still the node's word: use your own node if you do not trust a public one. The tool refuses to sign when the node describes a call differently. | The node supplies the decoder, so a lying node could show a theft as a small transfer |
 | The tool disconnects from the node before it prints the summary. `terminal.mjs` removes control codes from all output. | A node must not change the summary while you read it |
-| Any call with no layout in `pinned.mjs` is refused. `--allow-unknown` shows it with a `WARNING`, but never inside a batch | Only the node says what that call does |
+| Any call with no layout in `pinned.mjs` is refused, also inside a batch. No flag changes this. | Only the node could say what that call does |
 | `WARNING` when funds go to one signer, and when the price limit of a stake call is missing, or more than 10% worse than the price now or the recent average | One stolen signer key must not be enough to take funds |
 | The call hash matches the one the other signatories see | It proves that all signers approve the same call |
 | After `create-signer`, the proxy's delegate list (polkadot.js apps or an explorer) shows only the mirror | A second delegate could sign in the Trezor's place |
@@ -76,8 +76,8 @@ On the btcli computer, `rpi.sh` gives `vault-N <btcli command>`: btcli with `-w 
 | `sign --proxy-for` refuses unless the multisig is an Any, delay 0 delegate of the pure proxy. It warns on any extra delegate. | Every delegate can move the funds |
 | `sign` and `approve` fail if the multisig call, a proxied call, or a batch item inside it returns an error | A failed inner call still reports `MultisigExecuted Ok` |
 | `approve` runs the same checks as `sign`. It takes the call only if its hash equals the pending hash, and prints the `source` of the call. | The Trezor signs blind: the terminal summary is the only check |
-| `approve` prints `WARNING` when the call does not run as the configured vault, changes delegates, cancels a multisig call, moves a whole balance, or names an address with no label | These calls can move or lock the funds |
+| `approve` prints `WARNING` when the call does not run as the configured vault, changes delegates, moves a whole balance, or names an address with no label | These calls can move or lock the funds |
 | `sign` and `approve` check every `proxy.proxy` at every depth of the call: the account that runs it must be an Any, delay 0 delegate of its `real` | A proxied call can hide inside a batch |
-| `sign` and `approve` refuse `proxy.killPure`, `proxy.removeProxies` as a proxied account, any set of `removeProxy` calls that leaves it no Any, delay 0 delegate, and the removal of the multisig that signs | The funds of a pure proxy with no delegate are lost |
-| `approve` prints the common calls in plain words (`does`), then every argument in full, and labels every account id inside lists and structures | A cut argument could hide an address |
+| `sign` and `approve` refuse `proxy.killPure`, `proxy.removeProxies` as a proxied account, and the removal of a delegate by itself | The funds of a pure proxy with no delegate are lost |
+| `approve` prints every call in plain words (`does`), then every argument in full | A cut argument could hide an address |
 | The mined EVM tx must match the job: from, to, data, chain, value 0 | Built in |

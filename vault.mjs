@@ -5,20 +5,19 @@ import { parseArgs } from 'node:util';
 import { hexToU8a } from '@polkadot/util';
 import { encodeAddress } from '@polkadot/util-crypto';
 import {
-  PROXY_PRECOMPILE, PROXY_TYPE_ANY, SS58, buildAsMulti, callName, callParts, callTree, connect, createPureProxyData,
+  PROXY_PRECOMPILE, PROXY_TYPE_ANY, SS58, buildAsMulti, connect, createPureProxyData,
   findOpenedCall, findPureCreated, hashOf, mirrorOf, multisigAddress, pendingCalls, proxiesOf, proxyCallData,
   raoToTao, ss58Of, taoToRao,
 } from './chain.mjs';
 import { importVault, loadVault, vaultFlags } from './config.mjs';
 import { decodeCall, encodeProxy } from './pinned.mjs';
 import { send } from './send.mjs';
-import { muteLibraries, oneLine, print } from './terminal.mjs';
+import { fromOutside, muteLibraries, oneLine, print } from './terminal.mjs';
 
 const USAGE = `usage: vault <command> [--net main|test] (default main)
 
 Daily use, N = vault name in ~/.trezor-vault/vaults.json:
   approve N [--hash <0x…>] [--call <0xhex>]             approve the open call of vault N; shows it in plain words first
-            [--allow-unknown]                           also a call that this tool cannot read itself (see the cheat sheet)
   info N                                                vault N balance, delegates, stake and open calls
   check N                                               check the vault N config against the chain
   import N <file.env>                                   add vault N to the config from an env file (H, T, R, B, V, M)
@@ -45,14 +44,13 @@ const { positionals, values: opt } = parseArgs({
     signer: { type: 'string' }, 'transfer-to': { type: 'string' }, amount: { type: 'string' }, call: { type: 'string' },
     'proxy-for': { type: 'string' }, 'create-vault': { type: 'boolean' },
     'add-delegate': { type: 'string' }, 'remove-delegate': { type: 'string' }, help: { type: 'boolean', short: 'h' },
-    'allow-unknown': { type: 'boolean' },
   },
 });
 
 // Only the usage text may have more than one line: an error can hold text from the node.
 process.on('uncaughtException', ({ message }) => {
   const usage = message.endsWith(`\n\n${USAGE}`) ? `\n\n${USAGE}` : '';
-  print(`Error: ${oneLine(message.slice(0, message.length - usage.length))}${usage}`);
+  print(`Error: ${fromOutside(message.slice(0, message.length - usage.length))}${usage}`);
   process.exit(1);
 });
 
@@ -81,39 +79,26 @@ const assertAnyDelegate = async (api, real, delegate) => {
   if (!ok) throw new Error(`${real} must have exactly one proxy: ${delegate} (Any, delay 0). Found: ${proxies.map(delegateLine).join(', ') || 'none'}`);
 };
 
-// Calls that destroy a pure proxy, whose funds are then lost forever.
-const DESTROYS = /^proxy\.kill/i;
-
 // Checks every account the call depends on, at every depth. Returns each proxied account with its delegates.
 const checkAccounts = async (api, { from, signer, controller, calls }) => {
   await assertAnyDelegate(api, signer, mirrorOf(from));
-  const holdsAny = (delegates, who) => delegates.some((p) => p.isAny && p.delegate === who);
   const reals = new Map();
-  const leaving = new Map();
-  for (const { name, args, origin, known, node } of calls) {
-    const inside = known ? [name] : [...callTree(node)].map(({ call }) => callName(call));
-    const destroys = inside.find((n) => DESTROYS.test(n));
-    if (destroys) throw new Error(`refusing: ${oneLine(destroys)} destroys the account that runs it`);
-    if (!known && !opt['allow-unknown']) throw new Error(`refusing: this tool does not know the call ${name}. Only the node says what it does, and it CAN MOVE FUNDS. Do not sign it, unless you opened it yourself and you trust the btcli computer and the node: then run again with --allow-unknown`);
-    if (inside.slice(1).some((n) => n.startsWith('proxy.'))) throw new Error(`refusing: ${oneLine(name)} hides a proxy call`);
+  for (const { name, args, origin } of calls) {
+    if (name === 'proxy.killPure') throw new Error('refusing: proxy.killPure destroys the account that runs it');
     if (name === 'proxy.proxy') {
       const { real } = args;
-      if (!reals.has(real)) reals.set(real, await proxiesOf(api, real));
-      if (!holdsAny(reals.get(real), origin)) throw new Error(`${origin} is not an Any, delay 0 delegate of ${real}`);
+      if (!reals.has(real)) reals.set(real, { delegates: await proxiesOf(api, real), actors: new Set() });
+      if (!reals.get(real).delegates.some((p) => p.isAny && p.delegate === origin)) throw new Error(`${origin} is not an Any, delay 0 delegate of ${real}`);
+      reals.get(real).actors.add(origin);
     }
     if (origin === controller) continue;
     if (name === 'proxy.removeProxies') throw new Error(`refusing: proxy.removeProxies removes every delegate of ${origin}`);
-    // The new delegate must do this: that proves it works before the old one is gone.
-    if (name === 'proxy.removeProxy' && args.delegate === controller) throw new Error(`refusing: the multisig that signs cannot remove itself from ${origin}. Remove it with the new delegate (see "Replace a vault delegate" in the cheat sheet)`);
-    if (name === 'proxy.removeProxy' && args.proxyType === 'Any' && args.delay === '0') leaving.set(origin, [...(leaving.get(origin) ?? []), args.delegate]);
   }
-  for (const [real, gone] of leaving)
-    for (const who of gone) {
-      if (!holdsAny(reals.get(real), who)) throw new Error(`${who} is not an Any, delay 0 delegate of ${real}`);
-      // A pure proxy has no key: with no Any delegate left, its funds are lost forever.
-      if (!reals.get(real).some((p) => p.isAny && !gone.includes(p.delegate))) throw new Error(`refusing: ${who} is the last Any, delay 0 delegate of ${real}`);
-    }
-  return [...reals].map(([real, delegates]) => ({ real, delegates }));
+  // A pure proxy has no key: with no delegate left, its funds are lost. The chain proves that the delegate that acts
+  // here is real, so it must stay. The delegate list itself is only the node's word.
+  for (const { name, args, origin } of calls)
+    if (name === 'proxy.removeProxy' && reals.get(origin)?.actors.has(args.delegate)) throw new Error(`refusing: ${args.delegate} cannot remove itself from ${origin}. Remove it with the new delegate (see "Replace a vault delegate" in the cheat sheet)`);
+  return [...reals].map(([real, { delegates }]) => ({ real, delegates }));
 };
 
 // Address names from the config. The vault's own accounts keep their labels.
@@ -142,12 +127,9 @@ const argText = (name, { args, kinds }, labels) => {
   return name === 'limitPrice' ? `${limitPrice(args)} (${value} rao)` : String(value);
 };
 
-// One line per call level: pallet.method(arg=value, …). The node's own reading only for a call this tool does not know.
+// One line per call level: pallet.method(arg=value, …).
 const callLines = (calls, labels) =>
-  calls.flatMap((c) => (c.known
-    ? [{ depth: c.depth, name: c.name, args: Object.keys(c.args).map((name) => `${name}=${argText(name, c, labels)}`) }]
-    : [...callTree(c.node)].map(({ call, depth }) => ({ depth: c.depth + depth, name: callName(call), args: callParts(call, (address) => labelled(address, labels)).args.map((a) => `${a.name}=${a.text}`) }))))
-    .map(({ depth, name, args }) => oneLine(`${'  '.repeat(depth)}${name}(${args.join(', ')})`));
+  calls.map((c) => `${'  '.repeat(c.depth)}${c.name}(${Object.keys(c.args).map((name) => `${name}=${argText(name, c, labels)}`).join(', ')})`);
 
 // Plain words for every call in pinned.mjs that acts.
 const PLAIN_WORDS = {
@@ -164,6 +146,7 @@ const PLAIN_WORDS = {
   'proxy.addProxy': (a, who) => `Add delegate ${who(a.delegate)} (${a.proxyType}, delay ${a.delay}) to the account`,
   'proxy.removeProxy': (a, who) => `Remove delegate ${who(a.delegate)} (${a.proxyType}, delay ${a.delay}) from the account`,
   'proxy.removeProxies': () => 'Remove EVERY delegate from the account',
+  'proxy.killPure': () => 'DESTROY the account and lose its funds',
   'proxy.createPure': (a) => `Create a pure proxy (${a.proxyType}, delay ${a.delay}, index ${a.index})`,
 };
 for (const name of ['addStake', 'removeStake', 'moveStake', 'swapStake']) PLAIN_WORDS[`subtensorModule.${name}Limit`] = PLAIN_WORDS[`subtensorModule.${name}`];
@@ -173,17 +156,14 @@ const WRAPPERS = ['proxy.proxy', 'utility.batch', 'utility.batchAll', 'utility.f
 const actingCalls = (calls) => calls.filter(({ name }) => !WRAPPERS.includes(name));
 
 // A stake call that trades TAO against alpha. Root (netuid 0) and moves inside one subnet do not trade.
-const trades = ({ name, known, args }) =>
-  known && name.startsWith('subtensorModule.') && args.netuid !== '0' && !(args.originNetuid && args.originNetuid === args.destinationNetuid);
+const trades = ({ name, args }) =>
+  name.startsWith('subtensorModule.') && args.netuid !== '0' && !(args.originNetuid && args.originNetuid === args.destinationNetuid);
 
 // One sentence per call that acts, with the account it runs as.
 const plainLines = (calls, labels) =>
   actingCalls(calls).map((c) => {
-    const sentence = PLAIN_WORDS[c.name] && c.known
-      ? PLAIN_WORDS[c.name](c.args, (address) => labelled(address, labels))
-      : `${c.name} (NOT a call this tool knows: only the node says what it does)`;
     const price = !trades(c) ? '' : c.args.limitPrice ? ` (price limit ${limitPrice(c.args)}, partial fill ${c.args.allowPartial ? 'allowed' : 'NOT allowed'})` : ', at ANY price';
-    return oneLine(`As ${labels.get(c.origin) ?? c.origin}: ${sentence}${price}`);
+    return `As ${labels.get(c.origin) ?? c.origin}: ${PLAIN_WORDS[c.name](c.args, (address) => labelled(address, labels))}${price}`;
   });
 
 const CHANGES_CONTROL = ['proxy.addProxy', 'proxy.removeProxy', 'proxy.removeProxies', 'balances.transferAll', 'balances.transferAllowDeath'];
@@ -226,12 +206,9 @@ const limitWarnings = async (api, calls) => {
 
 const callWarnings = async (api, calls, { controller, vault, labels }) => {
   const acting = actingCalls(calls);
-  const addresses = (c) => (c.known
-    ? Object.keys(c.args).filter((name) => ['account', 'address'].includes(c.kinds[name])).map((name) => [c.args[name], `${c.name} ${name}`])
-    : [...callTree(c.node)].flatMap(({ call }) => callParts(call).args.flatMap((a) => a.addresses.map((address) => [address, `${callName(call)} ${a.name}`]))));
+  const addresses = (c) => Object.keys(c.args).filter((name) => ['account', 'address'].includes(c.kinds[name])).map((name) => [c.args[name], `${c.name} ${name}`]);
   const toOneKey = acting.map((c) => [c.name, c.args.dest ?? c.args.destinationColdkey ?? (c.name === 'proxy.addProxy' ? c.args.delegate : undefined)]).filter(([, to]) => SIGNER_LABEL.test(labels.get(to)));
   return [...new Set([
-    ...calls.filter((c) => !c.known).map((c) => `UNKNOWN CALL: only the node says what it does, and it CAN MOVE FUNDS. Do not sign unless you trust both the btcli computer and the node (${c.name})`),
     ...toOneKey.map(([name, to]) => `${name} gives funds or control to ${to} (${labels.get(to)}): ONE key controls that account, not the 2-of-3 multisig`),
     ...await limitWarnings(api, calls),
     ...calls.filter(({ name, args }) => name === 'proxy.proxy' && args.real !== vault).map(({ args }) => `the call runs as ${args.real}, which is NOT the configured vault ${vault ?? '(none given)'}`),
@@ -265,9 +242,9 @@ const pendingLine = async (api, { callHash, op }, { controller, labels }) => {
 
 // Names a module error (pallet.Error) when the runtime knows it.
 const errorText = (api, error) => {
-  if (!error.isModule) return oneLine(error.toString());
-  const { section, name, docs } = api.registry.findMetaError(error.asModule);
-  return oneLine(`${section}.${name} (${docs.join(' ').trim()})`);
+  if (!error.isModule) return fromOutside(error.toString());
+  const { section, name } = api.registry.findMetaError(error.asModule);
+  return fromOutside(`${section}.${name}`);
 };
 
 const UTILITY_FAILURES = ['BatchInterrupted', 'ItemFailed', 'BatchCompletedWithErrors'];
@@ -275,7 +252,7 @@ const UTILITY_FAILURES = ['BatchInterrupted', 'ItemFailed', 'BatchCompletedWithE
 const isDispatchError = (field) => typeof field.isModule === 'boolean';
 
 const failureText = (api, { section, method, data }) =>
-  `${section}.${method} ${data.map((field) => (field.isErr ? errorText(api, field.asErr) : isDispatchError(field) ? errorText(api, field) : field.toString())).join(' ')}`.trim();
+  fromOutside(`${section}.${method} ${data.map((field) => (field.isErr ? errorText(api, field.asErr) : isDispatchError(field) ? errorText(api, field) : field.toString())).join(' ')}`.trim());
 
 // Returns true when this signature executed the call.
 const reportMultisig = async (api, blockNumber, { controller, signer, callHash }) => {
@@ -284,7 +261,7 @@ const reportMultisig = async (api, blockNumber, { controller, signer, callHash }
     event.section === 'multisig' && event.data.multisig && encodeAddress(event.data.multisig, SS58) === controller &&
     event.data.approving?.eq(signer) && event.data.callHash.toHex() === callHash);
   if (!mine.length) throw new Error(`no multisig event for ${controller} by ${signer} in block ${blockNumber}`);
-  for (const { event } of mine) print(`${event.method} ${JSON.stringify(event.data.toHuman())}`);
+  for (const { event } of mine) print(fromOutside(`${event.method} ${JSON.stringify(event.data.toHuman())}`));
   const failed = mine.find(({ event }) => api.events.multisig.MultisigExecuted.is(event) && event.data.result.isErr);
   if (failed) throw new Error(`vault call executed but FAILED: ${errorText(api, failed.event.data.result.asErr)}`);
   // A failed inner call still yields MultisigExecuted Ok; an Err result or a utility failure event carries the error.

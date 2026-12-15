@@ -36,7 +36,6 @@ const LAYOUTS = {
   '16,4': ['proxy.createPure', { proxyType: 'proxyType', delay: 'u32', index: 'u16' }],
   '16,5': ['proxy.killPure', { spawner: 'address', proxyType: 'proxyType', index: 'u16', height: 'compact', extIndex: 'compact' }],
 };
-const PINNED_NAMES = Object.values(LAYOUTS).map(([name]) => name);
 
 // Per kind: how the node must describe it, and how to read it as [length, value].
 const uint = (size) => ({ type: new RegExp(`^u${size * 8}$`), read: (bytes) => [size, u8aToBn(bytes.subarray(0, size), { isLe: true }).toString()] });
@@ -84,34 +83,25 @@ const assertSameAsNode = (api, index, name, layout) => {
   if (!same) throw upgraded(name);
 };
 
-// Reads a whole call into a flat list, outer call first: { name, args, kinds, depth, origin, known }.
-// origin: the account the call runs as. known false: this tool has no layout, only `node` (the node's reading) says what it does.
+// Reads a whole call into a flat list, outer call first: { name, args, kinds, depth, origin }.
+// origin: the account the call runs as.
 export const decodeCall = (api, bytes, controller) => {
   const calls = [];
-  const read = (start, origin, depth, inBatch) => {
+  const read = (start, origin, depth) => {
     const index = bytes.subarray(start, start + 2);
     const [name, layout] = LAYOUTS[index.join()] ?? [];
-    if (!name) {
-      // Where an unknown call ends is the node's word, so the items after it would be too.
-      if (inBatch) throw new Error('refusing: a batch holds a call that this tool does not know. Open that call alone, not in a batch');
-      const node = api.createType('Call', bytes.subarray(start));
-      const nodeName = `${node.section}.${node.method}`;
-      // The node chooses this text: it must not look like a message of this tool.
-      if (!/^\w{1,64}\.\w{1,64}$/.test(nodeName)) throw new Error('refusing: the node gives a call an invalid name');
-      if (PINNED_NAMES.includes(nodeName)) throw upgraded(nodeName);
-      calls.push({ name: nodeName, args: {}, kinds: {}, depth, origin, known: false, node });
-      return bytes.length;
-    }
+    // Only the node could say what such a call does, so there is no way to sign it.
+    if (!name) throw new Error(`refusing: this tool cannot read the call with number ${index.join('.')}, and it can move funds`);
     assertSameAsNode(api, index, name, layout);
-    const call = { name, args: {}, kinds: layout, depth, origin, known: true };
+    const call = { name, args: {}, kinds: layout, depth, origin };
     calls.push(call);
     let at = start + 2;
     for (const [arg, kind] of Object.entries(layout)) {
-      if (kind === 'call') at = read(at, call.args.real, depth + 1, inBatch);
+      if (kind === 'call') at = read(at, call.args.real, depth + 1);
       else if (kind === 'calls') {
         const [length, count] = compactFromU8a(bytes.subarray(at));
         at += length;
-        for (let i = 0; i < count.toNumber(); i++) at = read(at, origin, depth + 1, true);
+        for (let i = 0; i < count.toNumber(); i++) at = read(at, origin, depth + 1);
       } else {
         const [length, value] = KINDS[kind].read(bytes.subarray(at));
         at += length;
@@ -121,7 +111,7 @@ export const decodeCall = (api, bytes, controller) => {
     }
     return at;
   };
-  if (read(0, controller, 0, false) !== bytes.length) throw new Error('refusing: the call has extra bytes at its end');
+  if (read(0, controller, 0) !== bytes.length) throw new Error('refusing: the call has extra bytes at its end');
   return calls;
 };
 

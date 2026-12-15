@@ -18,7 +18,6 @@ Then, on the Trezor computer: vault approve $n
   Stake move       vault-$n stake move --origin-hotkey <hotkey> --dest-hotkey <hotkey> --origin-netuid <netuid> --dest-netuid <netuid> --amount <alpha>
   Stake transfer   vault-$n stake transfer --dest <coldkey> --hotkey <hotkey> --origin-netuid <netuid> --dest-netuid <netuid> --amount <alpha>
   Add delegate     vault-$n proxy add --delegate <address> --proxy-type Any --delay 0
-  Any other call   vault-$n call <Pallet.function> --args '<json>'
 
   Read commands    plain btcli, for example: btcli stake list --coldkey vault-$n
   Open calls       vault-$n pending
