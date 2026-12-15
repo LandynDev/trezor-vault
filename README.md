@@ -28,7 +28,7 @@ One-time: `alias vault='node ~/trezor-vault/vault.mjs'` in `~/.bashrc`, and `~/.
 | --- | --- |
 | `vault approve N` | Approve the open call of vault N. The call is read from the chain and shown in plain words first. `--hash <0x…>` picks one of many. `--call <0xhex>` when the call data is not on chain. |
 | `vault info N` | Vault balance, delegates, stake, and open calls |
-| `vault check N` | Check the config against the chain. Exit code is not 0 on any `FAIL`. |
+| `vault check N` | Check the config against the chain. `FAIL` on any extra delegate of the vault, the Trezor signer, the multisig or the mirror. Exit code is not 0 on any `FAIL`. |
 | `vault import 1 v1.env` | Add vault 1 to the config from an env file (`H` trezor, `T` signer, `R`, `B`, `V` vault; `M` is checked) |
 | `vault help` | List all commands (`--help` and `-h` also work) |
 | `vault guide` | Open the cheat sheet (`handbook.html`) in the browser |
@@ -58,7 +58,7 @@ Config file, one entry per vault:
 
 `trezor` is `--from`, `signer` is `--signer`, `vault` is `--proxy-for`. Optional: `threshold` (default 2), `net` (default `main`), and `names` at the top level: your own names for addresses, shown next to the address by `approve` and `info`. A named address gives no "unknown address" `WARNING`.
 
-On the btcli computer, `rpi.sh` gives `vault-N <btcli command>`: btcli with `-w multisig-N --signatory <wallet> --proxy-for vault-N --no-mev-shield -n finney` added. `vault help` prints the recipes in the terminal.
+On the btcli computer, `rpi.sh` gives `vault-N <btcli command>`: btcli with `-w multisig-N --signatory <wallet> --proxy-for vault-N --no-mev-shield -n finney` added. It refuses flags that change the signer, wallet or network, and the `evm`, `weights` and `axon` commands, which do not act as the vault. `vault help` prints the recipes. `vault import N <file.env>` saves the addresses in btcli; it reads the file as text and never runs it.
 
 `create-signer`, `sign` and `approve` print a local URL. Open it in a browser with MetaMask, check the summary, then sign on the Trezor.
 
@@ -66,6 +66,9 @@ On the btcli computer, `rpi.sh` gives `vault-N <btcli command>`: btcli with `-w 
 
 | Check | Why |
 | --- | --- |
+| `pinned.mjs` holds the byte layouts of the common calls and of `as_multi`. The tool refuses to sign when the node describes one of them differently. | The node supplies the decoder, so a lying node could show a theft as a small transfer |
+| Any call with no layout in `pinned.mjs` gives a `WARNING` | Only the node says what that call does |
+| `WARNING` when funds go to one signer, and when a stake call has no price limit | One stolen signer key must not be enough to take funds |
 | The call hash matches the one the other signatories see | It proves that all signers approve the same call |
 | After `create-signer`, the proxy's delegate list (polkadot.js apps or an explorer) shows only the mirror | A second delegate could sign in the Trezor's place |
 | `sign` refuses a proxy with any delegate other than the mirror | Built in |

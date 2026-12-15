@@ -15,7 +15,7 @@ N = vault number (1, 2, 3). Mainnet is the default.
 | --- | --- |
 | Approve the open call | `vault approve N` |
 | Balance, stake, open calls | `vault info N` |
-| Check the setup | `vault check N` (3 lines must say `OK`) |
+| Check the setup | `vault check N` (every line must say `OK`) |
 | Approve one of many open calls | `vault approve N --hash <0x…>` |
 | Add a vault from an env file (`H`, `T`, `R`, `B`, `V`, `M`) | `vault import 1 v1.env` |
 | All commands | `vault help` |
@@ -32,7 +32,7 @@ N = vault number (1, 2, 3). Mainnet is the default.
 | Unstake everything | `vault-1 stake unstake-all --all-hotkeys` |
 | Stake move | `vault-1 stake move --origin-hotkey <hotkey> --dest-hotkey <hotkey> --origin-netuid <netuid> --dest-netuid <netuid> --amount <alpha>` |
 | Stake transfer to another coldkey | `vault-1 stake transfer --dest <coldkey> --hotkey <hotkey> --origin-netuid <netuid> --dest-netuid <netuid> --amount <alpha>` |
-| Any other btcli command that signs | `vault-1 <command>` |
+| Any other btcli command that signs (not `evm`, `weights`, `axon`) | `vault-1 <command>` |
 | List open calls | `vault-1 pending` |
 | This list in the terminal | `vault help` |
 | Flags of one command | `vault-1 stake add --help` |
@@ -44,12 +44,20 @@ N = vault number (1, 2, 3). Mainnet is the default.
 | Line | Must be |
 | --- | --- |
 | `call hash` | Same as the hash that btcli printed |
-| `source` | `read from the chain`. The tool read the call that btcli opened and checked its hash. You sign these same bytes. |
-| `does` | Your action in plain words, for example `As vault: Transfer 1.500000000 TAO to 5… (kraken)` |
+| `source` | `read from the chain`. The tool read the call that btcli opened and checked its hash. |
+| `does` | Your action in plain words, for example `As vault: Transfer 1.500000000 TAO to 5… (kraken)`. There must be one line for each action, and no more. |
 | `call` | `proxy.proxy(real=… (vault), …)`, then your action |
 | Amounts and addresses | What you expect, every character |
-| `WARNING` | Stop if you did not expect it. Any address with no label or name gives one. |
+| `WARNING` | Stop if you did not expect it. See the table below. |
 | `action` | `EXECUTE` |
+
+| `WARNING` | Means |
+| --- | --- |
+| `unknown address` | The address has no label or name. Compare every character. |
+| `not a call this tool knows` | The tool cannot check this call itself. It can move funds. Sign only if you opened exactly this call. |
+| `ONE key controls that account` | The funds go to one signer, not to the multisig. |
+| `no price limit` | The stake trades at any price. Normal for `unstake-all` and for a move to another subnet. |
+| `changes who controls the account` | Normal only when you replace a delegate. |
 
 After you sign, the output must show `"result":"Ok"`.
 
@@ -75,7 +83,7 @@ V=<vault>
 Needs Node 24 or newer (`node -v`).
 
 1. Get the code. First time: `git clone https://github.com/LandynDev/trezor-vault ~/trezor-vault`. Update: `cd ~/trezor-vault && git checkout main && git pull`.
-2. `cd ~/trezor-vault && git rev-parse HEAD` must equal the newest commit hash on GitHub.
+2. `cd ~/trezor-vault && git rev-parse HEAD` must equal the hash of the version you reviewed. Keep that hash on paper or in a password manager, not only on GitHub.
 3. `npm ci --ignore-scripts`. Never `npm install`, `npm update` or `npm audit fix`, also when npm suggests it.
 4. Add to `~/.bashrc`: `alias vault='node ~/trezor-vault/vault.mjs'`. Open a new terminal.
 5. Import and check each vault:
@@ -89,7 +97,7 @@ vault check 2
 vault check 3
 ```
 
-Each import must say `equals M`. Each check must show 3 `OK` and no `WARNING`.
+Each import must say `equals M`. Compare `M` and `V` with your papers: the tool cannot know if the file itself is wrong. Each check must show `OK` on every line.
 
 6. Optional: add names for addresses you use often to `~/.trezor-vault/vaults.json`, next to `"1"`. The summary shows the name. An address with no name gives a `WARNING`.
 
@@ -100,18 +108,8 @@ Each import must say `equals M`. Each check must show 3 `OK` and no `WARNING`.
 ### 3. btcli computer
 
 1. `btcli --version`. This page was tested with 11.3.0.
-2. Save the addresses in btcli under short names. `multisig_address` in the output must equal `M`. If btcli says `already exists`, compare with `btcli multisig list` and `btcli proxy book list`.
-
-```
-for n in 1 2 3; do
-  ( source ~/v$n.env
-    btcli multisig add multisig-$n --threshold 2 --signatories $R,$T,$B
-    btcli proxy book add --name vault-$n --address $V --proxy-type Any )
-done
-```
-
-3. Copy `rpi.sh` from this repo to the home folder.
-4. Add to the end of `~/.bashrc`, with the wallet names from `btcli wallet list`. The wallet of vault N is the one with the address `R` of `vN.env`.
+2. Copy `rpi.sh` from this repo to the home folder. `sha256sum rpi.sh` must print the same hash on both computers.
+3. Add to the end of `~/.bashrc`, with the wallet names from `btcli wallet list`. The wallet of vault N is the one with the address `R` of `vN.env`.
 
 ```
 VAULT_WALLET_1=<btcli wallet of vault 1>
@@ -120,15 +118,25 @@ VAULT_WALLET_3=<btcli wallet of vault 3>
 source ~/rpi.sh
 ```
 
-5. Open a new terminal. `vault help` shows the commands. `vault-1 pending` must run with no error.
+4. Open a new terminal. Save the addresses of each vault in btcli. This only writes names to a local file.
+
+```
+vault import 1 ~/v1.env
+vault import 2 ~/v2.env
+vault import 3 ~/v3.env
+```
+
+Each import must say `equals M`. Compare `V` with your papers. If btcli says `already exists`, the name is saved. To save it again: `btcli multisig remove multisig-1`, then import.
+
+5. `vault help` shows the commands. `vault-1 pending` must run with no error.
 
 If all vaults use the same btcli wallet, one line is enough: `VAULT_WALLET=<btcli wallet>`. For read commands use plain btcli, for example `btcli stake list --coldkey vault-1`.
 
 `vault-N` adds `--no-mev-shield`. It is required: without it, the Trezor computer cannot read the call.
 
-### 4. First test: a small transfer
+### 4. First test: the vault pays itself
 
-1. btcli computer: `vault-1 wallet transfer --dest <R of v1.env> --amount 0.01`
+1. btcli computer: `vault-1 wallet transfer --dest <V of v1.env> --amount 0.01`. The vault pays itself, so no funds leave it.
 2. Trezor computer: `vault approve 1`. Check the summary (see "Before you sign"). Open the printed URL in the browser with MetaMask and sign on the Trezor.
 3. The output must show `"result":"Ok"`. `vault info 1` must show no open call.
 4. Do the same for vaults 2 and 3.
@@ -151,7 +159,7 @@ Add the new one first. Remove the old one second. The tool refuses to remove the
 
 1. btcli computer: `vault-1 proxy add --delegate <new> --proxy-type Any --delay 0`. Trezor computer: `vault approve 1`. The `WARNING` is expected.
 2. btcli computer: `vault-1 proxy remove --delegate <old> --proxy-type Any --delay 0`. Trezor computer: `vault approve 1`.
-3. Trezor computer: `vault check 1` shows 3 `OK`.
+3. Trezor computer: `vault check 1` shows `OK` on every line.
 
 ## Errors
 
@@ -165,4 +173,5 @@ Add the new one first. Remove the old one second. The tool refuses to remove the
 | `inner call FAILED: …` | The call failed, so nothing moved. Read the error name. |
 | `utility.BatchInterrupted` / `ItemFailed` | Part of a batch ran. Check `vault info N`. |
 | `must have exactly one proxy`, `is not an Any, delay 0 delegate`, `check FAILED` | Stop. Do not sign. Compare the addresses with your papers. |
+| `refusing: the node describes … differently` | Do not sign. The node lies, or a runtime upgrade changed the call and this tool needs an update. |
 | `evm tx reverted` | The mirror needs TAO for fees (`vault check N` shows it) |
