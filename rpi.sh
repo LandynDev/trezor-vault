@@ -23,10 +23,26 @@ Then, on the Trezor computer: vault approve $n
   Read commands    plain btcli, for example: btcli stake list --coldkey vault-$n
   Open calls       vault-$n pending
   Flags of a call  vault-$n stake add --help
+  One-time setup   vault import 1 ~/v1.env   (saves the addresses in btcli)
   This text        vault help
 
 Rules: stake calls: approve within a few minutes. Plain "btcli" acts on your own wallet, NOT on the vault.
 HELP
+}
+
+# Stops on an argument that changes who signs or where, or on a command that ignores the vault flags.
+vault_refuses() {
+  local n=$1 arg
+  shift
+  for arg in "$@"; do
+    case "$arg" in
+      -n* | -w* | --network* | --wallet | --wallet=* | --wallet-name* | --wallet-path* | --signator* | --other-signator* | --signer* | --multisig* | --proxy-for* | --mev-shield* | --*-endpoints*)
+        echo "vault-$n does not accept $arg (network: VAULT_NETWORK, wallet: VAULT_WALLET_$n)" >&2; return 0 ;;
+      evm | weights | axon)
+        echo "btcli $arg signs with a key of this computer, not as the vault: not available in vault-$n" >&2; return 0 ;;
+    esac
+  done
+  return 1
 }
 
 vault_btcli() {
@@ -34,26 +50,41 @@ vault_btcli() {
   local wallet=${!wallet_of:-${VAULT_WALLET:-}} network=${VAULT_NETWORK:-finney}
   shift
   case "${1:-help}" in
-    help | --help | -h) vault_help "$n" ;;
-    pending) ${VAULT_BTCLI:-btcli} multisig pending -w "multisig-$n" -n "$network" "${@:2}" ;;
-    *)
-      [ -n "$wallet" ] || { echo "set VAULT_WALLET (or VAULT_WALLET_$n) to your btcli wallet name" >&2; return 1; }
-      local arg
-      for arg in "$@"; do
-        case "$arg" in -n | --network | -w | --wallet | --wallet-name | --signatory | --proxy-for | --mev-shield)
-          echo "vault-$n sets $arg itself: remove it (network: VAULT_NETWORK, wallet: VAULT_WALLET_$n)" >&2; return 1 ;;
-        esac
-      done
-      ${VAULT_BTCLI:-btcli} "$@" -w "multisig-$n" --signatory "$wallet" --proxy-for "vault-$n" --no-mev-shield -n "$network"
-      ;;
+    help | --help | -h) vault_help "$n" ; return ;;
   esac
+  vault_refuses "$n" "$@" && return 1
+  if [ "$1" = pending ]; then
+    ${VAULT_BTCLI:-btcli} multisig pending -w "multisig-$n" -n "$network" "${@:2}"
+    return
+  fi
+  [ -n "$wallet" ] || { echo "set VAULT_WALLET (or VAULT_WALLET_$n) to your btcli wallet name" >&2; return 1; }
+  ${VAULT_BTCLI:-btcli} "$@" -w "multisig-$n" --signatory "$wallet" --proxy-for "vault-$n" --no-mev-shield -n "$network"
 }
 
-# `vault help` works on both computers. The other vault commands need the Trezor.
+# Saves the addresses of vault N in btcli. It reads the env file as text and never runs it.
+vault_import() {
+  local n=$1 file=$2 key out R T B V M
+  [[ $n =~ ^[A-Za-z0-9_]+$ && -r $file ]] || { echo "usage: vault import N <file.env>" >&2; return 1; }
+  for key in R T B V M; do
+    printf -v "$key" %s "$(sed -nE "s/^[[:space:]]*(export[[:space:]]+)?$key[[:space:]]*=[[:space:]]*[\"']?([^\"'[:space:]#]*).*/\2/p" "$file")"
+    [[ ${!key} =~ ^5[1-9A-HJ-NP-Za-km-z]{47}$ ]] || { echo "$file: $key must be set once, to an ss58 address" >&2; return 1; }
+  done
+  out=$(${VAULT_BTCLI:-btcli} --json multisig add "multisig-$n" --threshold 2 --signatories "$R,$T,$B" 2>&1) || { echo "$out" >&2; return 1; }
+  if [[ $out != *"$M"* ]]; then
+    ${VAULT_BTCLI:-btcli} multisig remove "multisig-$n" >/dev/null
+    echo "$file: R, T, B do not give the multisig M. Nothing saved." >&2
+    return 1
+  fi
+  ${VAULT_BTCLI:-btcli} proxy book add --name "vault-$n" --address "$V" --proxy-type Any >/dev/null || return 1
+  printf 'vault-%s saved in btcli\nmultisig   %s (equals M)\nvault      %s (compare with your papers)\n' "$n" "$M" "$V"
+}
+
+# `vault help` and `vault import` work on both computers. The other vault commands need the Trezor.
 function vault {
   case "${1:-help}" in
     help | --help | -h) vault_help ;;
-    *) echo "vault $1 runs on the Trezor computer. Here: vault-N <btcli command>, or vault help" >&2; return 1 ;;
+    import) vault_import "${2:-}" "${3:-}" ;;
+    *) echo "vault $1 runs on the Trezor computer. Here: vault-N <btcli command>, vault import, or vault help" >&2; return 1 ;;
   esac
 }
 
