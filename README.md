@@ -66,8 +66,8 @@ On the btcli computer, `rpi.sh` gives `vault-N <btcli command>`: btcli with `-w 
 
 | Check | Why |
 | --- | --- |
-| `pinned.mjs` reads the raw bytes of the common calls and builds `as_multi` itself. The summary and the checks use only that. The tool refuses to sign when the node describes a call differently. | The node supplies the decoder, so a lying node could show a theft as a small transfer |
-| Any call with no layout in `pinned.mjs` gives a `WARNING`, and is refused inside a batch | Only the node says what that call does |
+| `pinned.mjs` reads the raw bytes of the common calls and builds `as_multi` itself. For those calls, the action shown and the checks of the call use only that. Delegates, open calls and the current price are still the node's word: use your own node if you do not trust a public one. The tool refuses to sign when the node describes a call differently. | The node supplies the decoder, so a lying node could show a theft as a small transfer |
+| Any call with no layout in `pinned.mjs` is refused. `--allow-unknown` shows it with a `WARNING`, but never inside a batch | Only the node says what that call does |
 | `WARNING` when funds go to one signer, and when a stake call has no useful price limit | One stolen signer key must not be enough to take funds |
 | The call hash matches the one the other signatories see | It proves that all signers approve the same call |
 | After `create-signer`, the proxy's delegate list (polkadot.js apps or an explorer) shows only the mirror | A second delegate could sign in the Trezor's place |

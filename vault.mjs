@@ -10,13 +10,14 @@ import {
   raoToTao, ss58Of, taoToRao,
 } from './chain.mjs';
 import { importVault, loadVault, vaultFlags } from './config.mjs';
-import { decodeCall } from './pinned.mjs';
+import { decodeCall, encodeProxy } from './pinned.mjs';
 import { send } from './send.mjs';
 
 const USAGE = `usage: vault <command> [--net main|test] (default main)
 
 Daily use, N = vault name in ~/.trezor-vault/vaults.json:
   approve N [--hash <0x…>] [--call <0xhex>]             approve the open call of vault N; shows it in plain words first
+            [--allow-unknown]                           also a call that this tool cannot read itself (see the cheat sheet)
   info N                                                vault N balance, delegates, stake and open calls
   check N                                               check the vault N config against the chain
   import N <file.env>                                   add vault N to the config from an env file (H, T, R, B, V, M)
@@ -43,6 +44,7 @@ const { positionals, values: opt } = parseArgs({
     signer: { type: 'string' }, 'transfer-to': { type: 'string' }, amount: { type: 'string' }, call: { type: 'string' },
     'proxy-for': { type: 'string' }, 'create-vault': { type: 'boolean' },
     'add-delegate': { type: 'string' }, 'remove-delegate': { type: 'string' }, help: { type: 'boolean', short: 'h' },
+    'allow-unknown': { type: 'boolean' },
   },
 });
 
@@ -53,12 +55,13 @@ const need = (name) => {
 const signersOpt = () => need('signers').split(',').map((s) => ss58Of(s.trim()));
 const thresholdOpt = () => Number(opt.threshold);
 
+// The bytes of the inner call. --call is used exactly as typed.
 const innerCalls = {
-  'transfer-to': (api) => api.tx.balances.transferKeepAlive(ss58Of(opt['transfer-to']), taoToRao(need('amount'))),
-  'create-vault': (api) => api.tx.proxy.createPure('Any', 0, Number(opt.index)),
-  'add-delegate': (api) => api.tx.proxy.addProxy(ss58Of(opt['add-delegate']), 'Any', 0),
-  'remove-delegate': (api) => api.tx.proxy.removeProxy(ss58Of(opt['remove-delegate']), 'Any', 0),
-  call: (api) => api.tx(api.createType('Call', opt.call)),
+  'transfer-to': (api) => api.tx.balances.transferKeepAlive(ss58Of(opt['transfer-to']), taoToRao(need('amount'))).method.toU8a(),
+  'create-vault': (api) => api.tx.proxy.createPure('Any', 0, Number(opt.index)).method.toU8a(),
+  'add-delegate': (api) => api.tx.proxy.addProxy(ss58Of(opt['add-delegate']), 'Any', 0).method.toU8a(),
+  'remove-delegate': (api) => api.tx.proxy.removeProxy(ss58Of(opt['remove-delegate']), 'Any', 0).method.toU8a(),
+  call: () => hexToU8a(opt.call),
 };
 
 const delegateLine = (p) => `${p.delegate} (${p.type}, delay ${p.delay})`;
@@ -83,6 +86,7 @@ const checkAccounts = async (api, { from, signer, controller, calls }) => {
     const inside = known ? [name] : [...callTree(node)].map(({ call }) => callName(call));
     const destroys = inside.find((n) => DESTROYS.test(n));
     if (destroys) throw new Error(`refusing: ${oneLine(destroys)} destroys the account that runs it`);
+    if (!known && !opt['allow-unknown']) throw new Error(`refusing: this tool does not know the call ${name}. Only the node says what it does, and it CAN MOVE FUNDS. To read it and sign anyway, run again with --allow-unknown`);
     if (inside.slice(1).some((n) => n.startsWith('proxy.'))) throw new Error(`refusing: ${oneLine(name)} hides a proxy call`);
     if (name === 'proxy.proxy') {
       const { real } = args;
@@ -167,7 +171,7 @@ const plainLines = (calls, labels) =>
   actingCalls(calls).map((c) => {
     const sentence = PLAIN_WORDS[c.name] && c.known
       ? PLAIN_WORDS[c.name](c.args, (address) => labelled(address, labels))
-      : `${c.name} (NOT a call this tool knows: read the WARNING and the call lines)`;
+      : `${c.name} (NOT a call this tool knows: only the node says what it does)`;
     const price = !trades(c) ? '' : c.args.limitPrice ? ` (price limit ${limitPrice(c.args)}, partial fill ${c.args.allowPartial ? 'allowed' : 'NOT allowed'})` : ', at ANY price';
     return oneLine(`As ${labels.get(c.origin) ?? c.origin}: ${sentence}${price}`);
   });
@@ -200,10 +204,10 @@ const callWarnings = async (api, calls, { controller, vault, labels }) => {
   const addresses = (c) => (c.known
     ? Object.keys(c.args).filter((name) => ['account', 'address'].includes(c.kinds[name])).map((name) => [c.args[name], `${c.name} ${name}`])
     : [...callTree(c.node)].flatMap(({ call }) => callParts(call).args.flatMap((a) => a.addresses.map((address) => [address, `${callName(call)} ${a.name}`]))));
-  const toOneKey = acting.map((c) => [c.name, c.args.dest ?? c.args.destinationColdkey]).filter(([, to]) => SIGNER_LABEL.test(labels.get(to)));
+  const toOneKey = acting.map((c) => [c.name, c.args.dest ?? c.args.destinationColdkey ?? (c.name === 'proxy.addProxy' ? c.args.delegate : undefined)]).filter(([, to]) => SIGNER_LABEL.test(labels.get(to)));
   return [...new Set([
-    ...calls.filter((c) => !c.known).map((c) => `${c.name} is not a call this tool knows. Only the node says what it does, and it CAN MOVE FUNDS. Sign only if you opened exactly this call`),
-    ...toOneKey.map(([name, to]) => `${name} sends to ${to} (${labels.get(to)}): ONE key controls that account, not the 2-of-3 multisig`),
+    ...calls.filter((c) => !c.known).map((c) => `UNKNOWN CALL: only the node says what it does, and it CAN MOVE FUNDS. Do not sign unless you trust both the btcli computer and the node (${c.name})`),
+    ...toOneKey.map(([name, to]) => `${name} gives funds or control to ${to} (${labels.get(to)}): ONE key controls that account, not the 2-of-3 multisig`),
     ...await limitWarnings(api, calls),
     ...calls.filter(({ name, args }) => name === 'proxy.proxy' && args.real !== vault).map(({ args }) => `the call runs as ${args.real}, which is NOT the configured vault ${vault ?? '(none given)'}`),
     ...acting.filter(({ origin }) => origin === controller).map(({ name }) => `${name} is NOT wrapped in proxy.proxy: it runs as the multisig itself, not as the vault`),
@@ -358,7 +362,7 @@ const commands = {
     const api = await connect(opt.net);
     try {
       const inner = innerCalls[kind](api);
-      const bytes = (real ? api.tx.proxy.proxy(real, null, inner) : inner).method.toU8a();
+      const bytes = real ? encodeProxy(real, inner) : inner;
       const calls = decodeCall(api, bytes, controller);
       const reals = await checkAccounts(api, { from, signer, controller, calls });
       const callSummary = await describe(api, calls, { controller, vault: real, labels: labelsOf({ vault: real, controller, signers, signer }) });

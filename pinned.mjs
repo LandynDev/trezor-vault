@@ -5,7 +5,8 @@ import { decodeAddress, encodeAddress, sortAddresses } from '@polkadot/util-cryp
 // This file reads the raw bytes itself. Names and layouts come from the subtensor source (checked on spec 424
 // and 494), never from the node. The node's own description only serves to detect a runtime upgrade.
 const SS58 = 42;
-const PROXY_TYPES = ['Any', 'Owner', 'NonCritical', 'NonTransfer', 'Senate', 'NonFungible', 'Triumvirate', 'Governance', 'Staking', 'Registration', 'Transfer', 'SmallTransfer'];
+const PROXY_TYPES = ['Any', 'Owner', 'NonCritical', 'NonTransfer', 'Senate', 'NonFungible', 'Triumvirate', 'Governance', 'Staking', 'Registration', 'Transfer', 'SmallTransfer',
+  'RootWeights', 'ChildKeys', 'SudoUncheckedSetCode', 'SwapHotkey', 'SubnetLeaseBeneficiary', 'RootClaim', 'BasketTrading', 'Validate', 'Weights', 'Lock', 'GammaSpend'];
 
 const limit = { limitPrice: 'u64', allowPartial: 'bool' };
 const delegate = { delegate: 'address', proxyType: 'proxyType', delay: 'u32' };
@@ -39,11 +40,16 @@ const PINNED_NAMES = Object.values(LAYOUTS).map(([name]) => name);
 // Per kind: how the node must describe it, and how to read it as [length, value].
 const uint = (size) => ({ type: new RegExp(`^u${size * 8}$`), read: (bytes) => [size, u8aToBn(bytes.subarray(0, size), { isLe: true }).toString()] });
 export const proxyTypeOf = (byte) => PROXY_TYPES[byte] ?? `type ${byte}`;
+// The chain refuses any other byte here.
+const oneOf = (byte, count) => {
+  if (!(byte < count)) throw new Error('refusing: the call has an invalid byte');
+  return byte;
+};
 const KINDS = {
   u16: uint(2),
   u32: uint(4),
   u64: uint(8),
-  bool: { type: /^bool$/, read: ([byte]) => [1, byte === 1] },
+  bool: { type: /^bool$/, read: ([byte]) => [1, oneOf(byte, 2) === 1] },
   compact: { type: /^Compact<u(32|64)>$/, read: (bytes) => {
     const [length, value] = compactFromU8a(bytes);
     return [length, value.toString()];
@@ -54,8 +60,8 @@ const KINDS = {
     if (bytes[0] !== 0) throw new Error('refusing: the call names an account in a form other than a plain account id');
     return [33, encodeAddress(bytes.subarray(1, 33), SS58)];
   } },
-  proxyType: { type: /^\w*ProxyType$/, read: ([byte]) => [1, proxyTypeOf(byte)] },
-  maybeProxyType: { type: /^Option<\w*ProxyType>$/, read: ([some, byte]) => (some ? [2, proxyTypeOf(byte)] : [1, 'none']) },
+  proxyType: { type: /^\w*ProxyType$/, read: ([byte]) => [1, PROXY_TYPES[oneOf(byte, PROXY_TYPES.length)]] },
+  maybeProxyType: { type: /^Option<\w*ProxyType>$/, read: ([some, byte]) => (oneOf(some, 2) ? [2, PROXY_TYPES[oneOf(byte, PROXY_TYPES.length)]] : [1, 'none']) },
   call: { type: /^Call$/ },
   calls: { type: /^Vec<Call>$/ },
 };
@@ -88,8 +94,11 @@ export const decodeCall = (api, bytes, controller) => {
       // Where an unknown call ends is the node's word, so the items after it would be too.
       if (inBatch) throw new Error('refusing: a batch holds a call that this tool does not know. Open that call alone, not in a batch');
       const node = api.createType('Call', bytes.subarray(start));
-      if (PINNED_NAMES.includes(`${node.section}.${node.method}`)) throw upgraded(`${node.section}.${node.method}`);
-      calls.push({ name: `${node.section}.${node.method}`, args: {}, kinds: {}, depth, origin, known: false, node });
+      const nodeName = `${node.section}.${node.method}`;
+      // The node chooses this text: it must not look like a message of this tool.
+      if (!/^\w{1,64}\.\w{1,64}$/.test(nodeName)) throw new Error('refusing: the node gives a call an invalid name');
+      if (PINNED_NAMES.includes(nodeName)) throw upgraded(nodeName);
+      calls.push({ name: nodeName, args: {}, kinds: {}, depth, origin, known: false, node });
       return bytes.length;
     }
     assertSameAsNode(api, index, name, layout);
@@ -114,6 +123,9 @@ export const decodeCall = (api, bytes, controller) => {
   if (read(0, controller, 0, false) !== bytes.length) throw new Error('refusing: the call has extra bytes at its end');
   return calls;
 };
+
+// proxy.proxy with no forced proxy type, built without the node.
+export const encodeProxy = (real, bytes) => u8aConcat([16, 0, 0], decodeAddress(real), [0], bytes);
 
 // multisig.as_multi, built without the node. `node` is the node's own encoding: a difference means an upgrade or a lie.
 export const encodeAsMulti = ({ threshold, others, when, bytes, weight, node }) => {

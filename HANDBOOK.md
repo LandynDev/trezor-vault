@@ -37,13 +37,13 @@ N = vault number (1, 2, 3). Mainnet is the default.
 | This list in the terminal | `vault help` |
 | Flags of one command | `vault-1 stake add --help` |
 
-`vault-1` is btcli with the vault flags added: `-w multisig-1 --signatory <btcli wallet> --proxy-for vault-1 --no-mev-shield -n finney`. Use `vault-2` or `vault-3` for the other vaults. Plain `btcli` acts on your own wallet, not on the vault. For a stake call, approve within a few minutes. If the price moves, the call fails, nothing moves, and you open it again. For stake transfer, keep both netuids the same: a move to another subnet has no price limit.
+`vault-1` is btcli with the vault flags added: `-w multisig-1 --signatory <btcli wallet> --proxy-for vault-1 --no-mev-shield -n finney`. Use `vault-2` or `vault-3` for the other vaults. Plain `btcli` acts on your own wallet, not on the vault. For a stake call, approve within a few minutes. If the price moves, the call fails, nothing moves, and you open it again. With `partial fill allowed`, a part can trade. For stake transfer, keep both netuids the same: a move to another subnet has no price limit.
 
 ## Before you sign: check the summary
 
 | Line | Must be |
 | --- | --- |
-| `call hash` | Same as the hash that btcli printed |
+| `call hash` | Same as the hash that btcli printed. This does not help if the btcli computer is hacked: read the `does` lines. |
 | `source` | `read from the chain`. The tool read the call that btcli opened and checked its hash. |
 | `does` | Your action in plain words, for example `As vault: Transfer 1.500000000 TAO to 5… (kraken)`. There must be one line for each action, and no more. |
 | `call` | `proxy.proxy(real=… (vault), …)`, then your action |
@@ -54,7 +54,7 @@ N = vault number (1, 2, 3). Mainnet is the default.
 | `WARNING` | Means |
 | --- | --- |
 | `unknown address` | The address has no label or name. Compare every character. |
-| `not a call this tool knows` | The tool cannot check this call itself. It can move funds. Sign only if you opened exactly this call. |
+| `UNKNOWN CALL` | Shown only with `--allow-unknown`. The tool cannot read this call itself, and it can move funds. Do not sign unless you trust both the btcli computer and the node. |
 | `ONE key controls that account` | The funds go to one signer, not to the multisig. |
 | `no price limit` | The stake trades at any price. Normal for `unstake-all` and for a move to another subnet. |
 | `price limit … worse than the price now` | The limit does not protect you. Normal only if the price moved after you opened the call. |
@@ -174,6 +174,7 @@ Add the new one first. Remove the old one second. The tool refuses to remove the
 | `inner call FAILED: …` | The call failed, so nothing moved. Read the error name. |
 | `utility.BatchInterrupted` / `ItemFailed` | Part of a batch ran. Check `vault info N`. |
 | `must have exactly one proxy`, `is not an Any, delay 0 delegate`, `check FAILED` | Stop. Do not sign. Compare the addresses with your papers. |
+| `refusing: this tool does not know the call …` | Only transfers, stake calls, delegate changes and batches of these are known. For any other call that you opened yourself: `vault approve N --allow-unknown`, and read the `UNKNOWN CALL` row above. |
 | `refusing: a batch holds a call that this tool does not know` | Open that call alone, not in a batch. |
 | `refusing: the node describes … differently` | Do not sign. The node lies, or a runtime upgrade changed the call and this tool needs an update. |
 | `evm tx reverted` | The mirror needs TAO for fees (`vault check N` shows it) |
