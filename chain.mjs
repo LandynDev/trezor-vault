@@ -1,5 +1,5 @@
 import { ApiPromise, WsProvider } from '@polkadot/api';
-import { u8aConcat, u8aToHex, stringToU8a, hexToU8a } from '@polkadot/util';
+import { bnToU8a, u8aConcat, u8aToHex, stringToU8a, hexToU8a } from '@polkadot/util';
 import { blake2AsHex, blake2AsU8a, createKeyMulti, decodeAddress, encodeAddress, sortAddresses } from '@polkadot/util-crypto';
 import { Interface } from 'ethers';
 import { encodeAsMulti, proxyTypeOf } from './pinned.mjs';
@@ -122,6 +122,15 @@ export const proxyCallData = (real, bytes) =>
 export const createPureProxyData = (index) =>
   proxyAbi.encodeFunctionData('createPureProxy', [PROXY_TYPE_ANY, 0, index]);
 
+// The address of a pure proxy (type Any), computed as the chain does. An account that comes out of this has no key.
+export const pureAddress = (spawner, { height, extIndex, index }) => {
+  const little = (n, bitLength) => {
+    if (!Number.isInteger(n) || n < 0 || n >= 2 ** bitLength) throw new Error(`invalid number: ${n}`);
+    return bnToU8a(n, { bitLength, isLe: true });
+  };
+  return encodeAddress(blake2AsU8a(u8aConcat(stringToU8a('modlpy/proxy____'), decodeAddress(spawner), little(height, 32), little(extIndex, 32), [PROXY_TYPE_ANY], little(index, 16)), 256), SS58);
+};
+
 // PureCreated is emitted in the block that included the EVM tx; height + ext index are needed to kill it later.
 export const findPureCreated = async (api, blockNumber, spawner, index) => {
   const hash = await api.rpc.chain.getBlockHash(blockNumber);
@@ -129,17 +138,15 @@ export const findPureCreated = async (api, blockNumber, spawner, index) => {
   const hit = events.find(
     ({ event }) =>
       api.events.proxy.PureCreated.is(event) &&
-      encodeAddress(event.data.who, SS58) === spawner &&
+      accountOf(event.data.who) === spawner &&
       event.data.proxyType.index === PROXY_TYPE_ANY &&
       event.data.disambiguationIndex.toNumber() === index,
   );
   if (!hit) throw new Error(`no PureCreated(Any, index ${index}) for ${spawner} in block ${blockNumber}`);
-  return {
-    pure: accountOf(hit.event.data.pure),
-    height: Number(blockNumber),
-    extIndex: Number(numberOf(hit.phase.asApplyExtrinsic)),
-    index,
-  };
+  const created = { height: Number(blockNumber), extIndex: Number(numberOf(hit.phase.asApplyExtrinsic)), index };
+  const pure = accountOf(hit.event.data.pure);
+  if (pure !== pureAddress(spawner, created)) throw new Error(`refusing: the node gives ${pure} as the new account, but that is not the address that the chain makes. Do not use it and send nothing to it. The node lies, or the chain changed`);
+  return { pure, ...created };
 };
 
 // The pending entry stores only the call hash; the opener's as_multi extrinsic carries the full call. Returns its bytes.

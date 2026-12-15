@@ -5,13 +5,13 @@ import { parseArgs } from 'node:util';
 import { hexToU8a } from '@polkadot/util';
 import {
   PROXY_PRECOMPILE, PROXY_TYPE_ANY, accountOf, balanceOf, buildAsMulti, connect, createPureProxyData,
-  findOpenedCall, findPureCreated, hashOf, mirrorOf, multisigAddress, numberOf, pendingCalls, proxiesOf, proxyCallData,
+  findOpenedCall, findPureCreated, hashOf, mirrorOf, multisigAddress, numberOf, pendingCalls, proxiesOf, proxyCallData, pureAddress,
   raoToTao, ss58Of, taoToRao,
 } from './chain.mjs';
 import { importVault, loadVault, vaultFlags } from './config.mjs';
 import { decodeCall, encodeProxy } from './pinned.mjs';
 import { send } from './send.mjs';
-import { fromOutside, muteLibraries, oneLine, print } from './terminal.mjs';
+import { fromOutside, oneLine, print } from './terminal.mjs';
 
 const USAGE = `usage: vault <command> [--net main|test] (default main)
 
@@ -26,6 +26,7 @@ Daily use, N = vault name in ~/.trezor-vault/vaults.json:
 Setup and low-level:
   mirror <h160>                                         ss58 mirror of an EVM address
   address --signers a,b,c [--threshold 2]               multisig address
+  pure <creator> <height> <extIndex> <index>            address of a pure proxy, computed offline (creator: Trezor 0x address, or ss58)
   create-signer --from <h160> [--index 0]               spawn the Trezor's pure proxy (trezor-signer)
   pending --signers a,b,c [--threshold 2]               list open multisig calls
   delegates <ss58>                                      proxies and free balance of an account
@@ -50,8 +51,12 @@ const { positionals, values: opt } = parseArgs({
 process.on('uncaughtException', ({ message }) => {
   const usage = message.endsWith(`\n\n${USAGE}`) ? `\n\n${USAGE}` : '';
   print(`Error: ${fromOutside(message.slice(0, message.length - usage.length))}`, ...usage.split('\n').slice(1));
+  if (signed) print('The Trezor SIGNED and the transaction was sent. Look at the vault on a block explorer before you open or sign it again.');
   process.exit(1);
 });
+
+// Set when the Trezor has signed: an error after that does not mean that nothing happened.
+let signed = false;
 
 const need = (name) => {
   if (!opt[name]) throw new Error(`--${name} is required\n\n${USAGE}`);
@@ -288,12 +293,10 @@ const connectWithDeadline = async (late) => {
 // Returns the receipt and a new connection.
 const showAndSend = async (api, { from, data, summary }) => {
   clearTimeout(deadline);
-  muteLibraries(true);
   await api.disconnect();
   print(...summary);
-  const receipt = await send({ net: opt.net, from, to: PROXY_PRECOMPILE, data, summary });
-  muteLibraries(false);
-  return { receipt, after: await connectWithDeadline('the Trezor signed and the transaction was mined, but the node does not give the result. Look at the vault on a block explorer before you sign again') };
+  const receipt = await send({ net: opt.net, from, to: PROXY_PRECOMPILE, data, summary, onSigned: () => (signed = true) });
+  return { receipt, after: await connectWithDeadline('the node does not give the result') };
 };
 
 // Shows the summary, sends as_multi through the Trezor, then checks the result.
@@ -325,6 +328,12 @@ const signAsMulti = async (api, { from, signer, signers, threshold, reals, bytes
 
 const commands = {
   mirror: async ([h160]) => print(mirrorOf(h160)),
+
+  // Offline: proves that an account is a pure proxy, so that nobody has a key for it.
+  pure: async ([creator, height, extIndex, index]) => {
+    if (!creator || index === undefined) throw new Error(`usage: vault pure <Trezor 0x address or ss58 creator> <height> <extIndex> <index>`);
+    print(pureAddress(creator.startsWith('0x') ? mirrorOf(creator) : ss58Of(creator), { height: Number(height), extIndex: Number(extIndex), index: Number(index) }));
+  },
 
   address: async () => print(multisigAddress(signersOpt(), thresholdOpt())),
 
@@ -392,7 +401,7 @@ const commands = {
       const callSummary = await describe(api, calls, { controller, vault: real, labels: labelsOf({ vault: real, controller, signers, signer }) });
       const { executed, receipt, after } = await signAsMulti(api, { from, signer, signers, threshold, reals, bytes, callSummary, mayOpen: true });
       if (kind !== 'create-vault') return;
-      if (!executed) return print('', 'vault not created yet: RECORD THIS prints for the executing signer');
+      if (!executed) return print('', 'vault not created yet. After the last signer approves, look up the PureCreated event on a block explorer. Record its block height, extrinsic index and index. Then run: vault pure <multisig> <height> <extIndex> <index>');
       const { pure: vault, ...created } = await findPureCreated(after, receipt.blockNumber, controller, Number(opt.index));
       await assertAnyDelegate(after, vault, controller);
       print('', 'RECORD THIS (needed to kill it later):');
@@ -414,12 +423,12 @@ const commands = {
     const api = await connectWithDeadline('the node does not answer. Nothing was signed');
     try {
       const open = await pendingCalls(api, controller);
-      if (!open.length) return print(`multisig ${controller}: no pending calls`);
+      if (!open.length) throw new Error(`multisig ${controller}: no pending calls`);
       const wanted = opt.hash ? open.filter((p) => p.callHash === opt.hash.toLowerCase()) : open;
       if (wanted.length !== 1) {
         print(`multisig ${controller}: ${open.length} pending`);
         for (const p of open) print(...await pendingLines(api, p, { controller, labels }));
-        throw new Error(wanted.length ? 'more than one pending call: run again with --hash <0x…>' : `no pending call with hash ${opt.hash}`);
+        throw new Error(wanted.length ? 'more than one pending call: run again with --hash <0x...>' : `no pending call with hash ${opt.hash}`);
       }
       const [{ callHash, op }] = wanted;
       const bytes = opt.call ? hexToU8a(opt.call) : await findOpenedCall(api, op, callHash);
@@ -519,9 +528,10 @@ const commands = {
 
 commands.import = ([name, envPath, ...extra]) => {
   if (extra.length) throw new Error(`unexpected argument ${extra[0]}\n\n${USAGE}`);
-  const { path, multisig, checkedM } = importVault(name, envPath, opt.net);
+  const { path, multisig, vault } = importVault(name, envPath, opt.net);
   print(`vault ${name} added to ${path}`);
-  print(`multisig   ${multisig} (${checkedM ? 'equals M' : 'no M in the file: compare it yourself'})`);
+  print(`multisig   ${multisig} (equals M)`);
+  print(`vault      ${vault} (NOT proven by M: compare it with your papers, and see "vault pure" in the cheat sheet)`);
   print(`next       vault check ${name}`);
 };
 commands['config-check'] = commands.check;

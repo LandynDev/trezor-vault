@@ -76,17 +76,17 @@ const envOf = (path) => {
   return env;
 };
 
-// Adds vault `name` to the config from an env file: H trezor, T signer, R and B the other signers, V vault, M (optional) multisig.
+// Adds vault `name` to the config from an env file: H trezor, T signer, R and B the other signers, V vault, M multisig.
 export const importVault = (name, envPath, net) => {
   if (!name || !envPath) throw new Error('usage: vault import N <file.env>');
   if (name === 'names') throw new Error('"names" is not a vault name');
   const env = envOf(envPath);
-  const missing = ['H', 'T', 'R', 'B', 'V'].filter((key) => !env[key]);
+  const missing = ['H', 'T', 'R', 'B', 'M', 'V'].filter((key) => !env[key]);
   if (missing.length) throw new Error(`${envPath}: no value for ${missing.join(', ')}`);
   const vault = { ...(net === 'test' && { net }), trezor: env.H, signer: env.T, signers: [env.R, env.T, env.B], vault: env.V };
   const { signers, threshold } = validVault(vault, `vault "${name}" from ${envPath}`);
   const multisig = multisigAddress(signers, threshold);
-  if (env.M && env.M !== multisig) throw new Error(`${envPath}: M is ${env.M} but R, T, B give multisig ${multisig}`);
+  if (env.M !== multisig) throw new Error(`${envPath}: M is ${env.M} but R, T, B give multisig ${multisig}`);
   const path = configPath();
   const vaults = existsSync(path) ? readVaults(path) : {};
   if (Object.hasOwn(vaults, name)) throw new Error(`vault "${name}" is already in ${path}: remove it there first`);
@@ -96,7 +96,7 @@ export const importVault = (name, envPath, net) => {
   // Write a new file, then swap it in: a crash cannot leave half a config.
   writeFileSync(`${path}.tmp`, `${JSON.stringify({ ...vaults, [name]: vault }, null, 2)}\n`);
   renameSync(`${path}.tmp`, path);
-  return { path, multisig, checkedM: Boolean(env.M) };
+  return { path, multisig, vault: env.V };
 };
 
 // The flags that --vault fills.

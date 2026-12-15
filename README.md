@@ -29,7 +29,7 @@ One-time: `alias vault='node ~/trezor-vault/vault.mjs'` in `~/.bashrc`, and `~/.
 | `vault approve N` | Approve the open call of vault N. The call is read from the chain and shown in plain words first. `--hash <0x…>` picks one of many. `--call <0xhex>` when the call data is not on chain. |
 | `vault info N` | Vault balance, delegates, stake, and open calls |
 | `vault check N` | Check the config against the chain. `FAIL` on any extra delegate of the vault, the multisig, the mirror or any signer. Exit code is not 0 on any `FAIL`. |
-| `vault import 1 v1.env` | Add vault 1 to the config from an env file (`H` trezor, `T` signer, `R`, `B`, `V` vault; `M` is checked) |
+| `vault import 1 v1.env` | Add vault 1 to the config from an env file (`H` trezor, `T` signer, `R`, `B`, `V` vault; `M` multisig, checked against `R`, `T`, `B`) |
 | `vault help` | List all commands (`--help` and `-h` also work) |
 | `vault guide` | Open the cheat sheet (`handbook.html`) in the browser |
 
@@ -71,7 +71,7 @@ On the btcli computer, `rpi.sh` gives `vault-N <btcli command>`: btcli with `-w 
 | Any call with no layout in `pinned.mjs` is refused, also inside a batch. No flag changes this. | Only the node could say what that call does |
 | `WARNING` when funds go to one signer, and when the price limit of a stake call is missing, or more than 10% worse than the price now or the recent average | One stolen signer key must not be enough to take funds |
 | The call hash matches the one the other signatories see | It proves that all signers approve the same call |
-| After `create-signer`, the proxy's delegate list (polkadot.js apps or an explorer) shows only the mirror | A second delegate could sign in the Trezor's place |
+| `create-signer` and `--create-vault` compute the new address without the node, and refuse a different one. `vault pure` does the same for an existing account. | A node could give the address of a thief. A delegate list does not prove that an account has no key. |
 | `sign` refuses a proxy with any delegate other than the mirror | Built in |
 | `sign --proxy-for` refuses unless the multisig is an Any, delay 0 delegate of the pure proxy. It warns on any extra delegate. | Every delegate can move the funds |
 | `sign` and `approve` fail if the multisig call, a proxied call, or a batch item inside it returns an error | A failed inner call still reports `MultisigExecuted Ok` |

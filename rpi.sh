@@ -62,7 +62,7 @@ vault_btcli() {
 
 # Saves the addresses of vault N in btcli. It reads the env file as text and never runs it.
 vault_import() {
-  local n=$1 file=$2 key out R T B V M mode=()
+  local n=$1 file=$2 key out R T B V M mode=() network=${VAULT_NETWORK:-finney}
   [[ $n =~ ^[A-Za-z0-9_]+$ && -r $file ]] || { echo "usage: vault import N <file.env>" >&2; return 1; }
   for key in R T B V M; do
     printf -v "$key" %s "$(sed -nE "s/^[[:space:]]*(export[[:space:]]+)?$key[[:space:]]*=[[:space:]]*[\"']?([^\"'[:space:]#]*).*/\2/p" "$file")"
@@ -70,13 +70,13 @@ vault_import() {
   done
   # Newer btcli versions make another kind of multisig address unless you ask for the standard one.
   [[ $(COLUMNS=200 ${VAULT_BTCLI:-btcli} multisig add --help 2>&1) == *--account-mode* ]] && mode=(--account-mode legacy)
-  out=$(${VAULT_BTCLI:-btcli} --json multisig add "multisig-$n" --threshold 2 --signatories "$R,$T,$B" "${mode[@]}" 2>&1) || { echo "$out" >&2; return 1; }
+  out=$(${VAULT_BTCLI:-btcli} --json -n "$network" multisig add "multisig-$n" --overwrite --threshold 2 --signatories "$R,$T,$B" "${mode[@]}" 2>&1) || { echo "$out" >&2; echo "vault-$n is NOT ready: run this import again" >&2; return 1; }
   if [[ $out != *"\"multisig_address\": \"$M\""* ]]; then
     ${VAULT_BTCLI:-btcli} multisig remove "multisig-$n" >/dev/null
-    echo "$file: R, T, B do not give the multisig M. Nothing saved." >&2
+    echo "$file: R, T, B do not give the multisig M. vault-$n is NOT ready." >&2
     return 1
   fi
-  ${VAULT_BTCLI:-btcli} proxy book add --name "vault-$n" --address "$V" --proxy-type Any >/dev/null || return 1
+  ${VAULT_BTCLI:-btcli} -n "$network" proxy book add --name "vault-$n" --address "$V" --proxy-type Any >/dev/null || return 1
   printf 'vault-%s saved in btcli\nmultisig   %s (equals M)\nvault      %s (compare with your papers)\n' "$n" "$M" "$V"
 }
 

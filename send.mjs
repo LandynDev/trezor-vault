@@ -14,9 +14,9 @@ const provider = (net) => new JsonRpcProvider(NETWORKS[net].rpc, NETWORKS[net].c
 const confirmMined = async (net, hash, job) => {
   const rpc = provider(net);
   const unknown = () => {
-    throw new Error(`the Trezor signed and the transaction was sent, but its result is UNKNOWN. Look at the vault on a block explorer before you sign again. evm tx ${hash}`);
+    throw new Error(`the result of evm tx ${hash} is UNKNOWN`);
   };
-  const receipt = await rpc.waitForTransaction(hash, 1, 180_000).catch(unknown);
+  const receipt = await rpc.waitForTransaction(hash, 1, 180_000).catch(unknown) ?? unknown();
   const tx = await rpc.getTransaction(hash).catch(unknown) ?? unknown();
   const same = getAddress(tx.from) === getAddress(job.from) && tx.to?.toLowerCase() === job.to.toLowerCase() && tx.data.toLowerCase() === job.data.toLowerCase() && Number(tx.chainId) === job.chainId && tx.value === 0n;
   if (!same) throw new Error(`tx ${hash} does not match the job (from/to/data/chain/value)`);
@@ -25,7 +25,7 @@ const confirmMined = async (net, hash, job) => {
 };
 
 // summary: a list of lines.
-export const send = ({ net, from, to, data, summary }) =>
+export const send = ({ net, from, to, data, summary, onSigned }) =>
   new Promise((resolve, reject) => {
     const token = randomBytes(16).toString('hex');
     const job = { chainId: NETWORKS[net].chainId, from: getAddress(from), to, data, value: '0x0', summary: summary.join('\n') };
@@ -42,6 +42,7 @@ export const send = ({ net, from, to, data, summary }) =>
           server.close();
           try {
             const { hash } = JSON.parse(body);
+            onSigned();
             print(`evm tx ${hash}`);
             resolve(await confirmMined(net, hash, job));
           } catch (e) {

@@ -37,7 +37,7 @@ N = vault number (1, 2, 3). Mainnet is the default.
 | This list in the terminal | `vault help` |
 | Flags of one command | `vault-1 stake add --help` |
 
-`vault-1` is btcli with the vault flags added: `-w multisig-1 --signatory <btcli wallet> --proxy-for vault-1 --no-mev-shield -n finney`. Use `vault-2` or `vault-3` for the other vaults. Plain `btcli` acts on your own wallet, not on the vault. For a stake call, approve within a few minutes. If the price moves, the call fails, nothing moves, and you open it again. With `partial fill allowed`, a part can trade. For stake transfer, keep both netuids the same: a move to another subnet has no price limit.
+`vault-1` is btcli with the vault flags added: `-w multisig-1 --signatory <btcli wallet> --proxy-for vault-1 --no-mev-shield -n finney`. Use `vault-2` or `vault-3` for the other vaults. Plain `btcli` acts on your own wallet, not on the vault. For a stake call, approve within a few minutes. With a price limit and `partial fill NOT allowed`, the call fails if the price moves past the limit: nothing moves, and you open it again. With `partial fill allowed`, a part can trade. A call that says `at ANY price` trades at any price. For stake transfer, keep both netuids the same: a move to another subnet has no price limit.
 
 ## Before you sign: check the summary
 
@@ -63,11 +63,12 @@ After you sign, the output must show `result     Ok`.
 
 The link to open must start with exactly `http://127.0.0.1:` and a port number. Read the summary again on that page.
 
-Two things are only the node's word. A lying node can fake them without a `WARNING`:
+A lying node cannot change what the `does` and `call` lines say. But these things are only the node's word, and it can fake them without a `WARNING`:
 
 | What | Do |
 | --- | --- |
 | The price | Before each stake trade, compare the price limit in the `does` line with the price on a website that you open yourself |
+| Balances, stake, delegates, open calls | Compare with a block explorer after setup, and when something looks wrong. Best: use your own node. |
 | The result | After a large action, look at the vault address on a block explorer. A fake result cannot change what you signed. |
 
 ## One-time setup
@@ -86,6 +87,8 @@ B=<backup signer>
 M=<multisig>
 V=<vault>
 ```
+
+All 6 values are required.
 
 ### 2. Trezor computer
 
@@ -106,9 +109,18 @@ vault check 2
 vault check 3
 ```
 
-Each import must say `equals M`. Compare `M` and `V` with your papers: the tool cannot know if the file itself is wrong, or if `V` is a normal account with its own key. Each check must show `OK` on every line.
+Each import must say `equals M`. Compare `M` and `V` with your papers. Each check must show `OK` on every line.
 
-6. Optional: add names for addresses you use often to `~/.trezor-vault/vaults.json`, next to `"1"`. The summary shows the name. An address with no name gives a `WARNING`.
+6. Prove that nobody has a key for `T` and `V`. `vault check` cannot see this. Use the numbers that you recorded when you made them (`RECORD THIS`: height, extIndex, index). This works offline.
+
+```
+vault pure <H> <height of T> <extIndex of T> <index of T>
+vault pure <M> <height of V> <extIndex of V> <index of V>
+```
+
+The first must print `T`. The second must print `V`. If another account made the vault, use that account in the place of `M`. No numbers: find the `PureCreated` event of the account on a block explorer. If the address is different, send nothing to it.
+
+7. Optional: add names for addresses you use often to `~/.trezor-vault/vaults.json`, next to `"1"`. The summary shows the name. An address with no name gives a `WARNING`.
 
 ```json
 "names": { "kraken": "<address>", "my-validator": "<hotkey>" }
@@ -127,7 +139,7 @@ VAULT_WALLET_3=<btcli wallet of vault 3>
 source ~/rpi.sh
 ```
 
-4. Open a new terminal. Save the addresses of each vault in btcli. This only writes names to a local file.
+4. Open a new terminal. Save the addresses of each vault in btcli. btcli saves them in local files. It also reads from the chain, so it needs the network. It sends nothing.
 
 ```
 vault import 1 ~/v1.env
@@ -135,7 +147,7 @@ vault import 2 ~/v2.env
 vault import 3 ~/v3.env
 ```
 
-Each import must say `equals M`. Compare `V` with your papers. If btcli says `multisig-1 already exists`, the import stopped and saved nothing. Run `btcli multisig remove multisig-1` (a local name, not the multisig on chain), then import again.
+Each import must say `equals M`. Compare `V` with your papers. If an import fails, run it again: it replaces the old entry.
 
 5. `vault help` shows the commands. `vault-1 pending` must run with no error.
 
@@ -169,8 +181,8 @@ The new multisig removes the old one. This proves that the new one works before 
 1. Make a new env file, `v1-new.env`: the new `R`, `T`, `B`, `M`, and the same `V`. Compare `M` with your papers.
 2. btcli computer: `vault-1 proxy add --delegate <new M> --proxy-type Any --delay 0`. Trezor computer: `vault approve 1`. The `WARNING` is expected. Compare every character of the address.
 3. Trezor computer: delete the `"1"` entry in `~/.trezor-vault/vaults.json`, then `vault import 1 ~/v1-new.env`.
-4. btcli computer: `btcli multisig remove multisig-1`, then `vault import 1 ~/v1-new.env`. Set `VAULT_WALLET_1` if the btcli wallet changed, and open a new terminal.
-5. btcli computer: `vault-1 proxy remove --delegate <old M> --proxy-type Any --delay 0`. Trezor computer: `vault approve 1`. If this fails, the new multisig does not work, but it still has control of the vault. Remove it with the old one: delete the `"1"` entry again, run `btcli multisig remove multisig-1`, import the old `v1.env` on both computers, then do this step with `--delegate <new M>`.
+4. btcli computer: `vault import 1 ~/v1-new.env`. It replaces the old entry. Set `VAULT_WALLET_1` if the btcli wallet changed, and open a new terminal.
+5. btcli computer: `vault-1 proxy remove --delegate <old M> --proxy-type Any --delay 0`. Trezor computer: `vault approve 1`. Then look at the delegates of the vault on a block explorer, also if the tool shows an error. Only the new `M`: continue. Both: the new multisig did not work yet, but it has control of the vault. Try this step again, or remove the new one with the old one: delete the `"1"` entry, import the old `v1.env` on both computers, set the old `VAULT_WALLET_1`, then do this step with `--delegate <new M>`.
 6. Trezor computer: `vault check 1` shows `OK` on every line.
 
 ## Errors
@@ -179,7 +191,7 @@ The new multisig removes the old one. This proves that the new one works before 
 | --- | --- |
 | `no pending calls` | Nothing is open. Check `vault info N`. |
 | `more than one pending call` | `vault approve N --hash <0x…>` |
-| `call data … not found on chain` | btcli opened it without `--no-mev-shield`. Cancel it and open it again with `vault-1`. |
+| `call data … not found on chain` | Opened without `--no-mev-shield`, opened too long ago, or opened by a Trezor signer. The account that opened it must cancel it. Then open it again with `vault-1`. |
 | `approved, NOT executed` | One more signer must approve |
 | `inner call FAILED: …SlippageTooHigh` | Price moved. Nothing moved. Open it again and approve faster. |
 | `inner call FAILED: …` | The call failed, so nothing moved. Read the error name. |
@@ -188,4 +200,6 @@ The new multisig removes the old one. This proves that the new one works before 
 | `refusing: this tool cannot read the call with number …` | Only transfers, stake calls, delegate changes and batches of these can be signed. There is no way around this: only the node could say what another call does, and a node can lie. To add a call, add its layout to `pinned.mjs` from the chain source. |
 | `refusing: … cannot remove itself` | See "Replace a vault delegate". |
 | `refusing: the node describes … differently` | Do not sign. The node lies, or a runtime upgrade changed the call and this tool needs an update. |
-| `evm tx reverted` | The mirror needs TAO for fees (`vault check N` shows it) |
+| `evm tx reverted` | Nothing moved. Often the mirror needs TAO for fees (`vault check N` shows it), or the call was already approved or cancelled (`vault info N`). |
+| `The Trezor SIGNED and the transaction was sent` | The action can be done, also when an error is shown above it. Look at the vault on a block explorer before you open or sign it again. |
+| `refusing: the node gives … as the new account` | Do not use that address and send nothing to it. The node lies. |
