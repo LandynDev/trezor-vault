@@ -36,8 +36,10 @@
         if (chainId !== job.chainId) throw new Error(`MetaMask is on chain ${chainId}, expected ${job.chainId}`);
         status('Confirm on the Trezor screen…');
         const hash = await ethereum.request({ method: 'eth_sendTransaction', params: [{ from: account, to: job.to, data: job.data, value: job.value, chainId: hexChain }] });
-        await fetch(`/tx/${job.token}`, { method: 'POST', body: JSON.stringify({ hash }) });
         $('go').disabled = true;
+        await fetch(`/tx/${job.token}`, { method: 'POST', body: JSON.stringify({ hash }) }).catch(() => {
+          throw new Error(`SIGNED and sent: ${hash}. The terminal did not get it. Look at the vault on a block explorer before you sign again.`);
+        });
         status(`Sent ${hash}. Back to the terminal.`);
       } catch (e) {
         status(e.message, true);

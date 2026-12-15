@@ -53,5 +53,8 @@ export const send = ({ net, from, to, data, summary, onSigned }) =>
       }
       res.writeHead(404).end();
     });
-    server.listen(0, '127.0.0.1', () => print(`open http://127.0.0.1:${server.address().port}/${token} in Chromium`));
+    server.listen(0, '127.0.0.1', () => print(
+      `open http://127.0.0.1:${server.address().port}/${token} in Chromium`,
+      'If you signed and nothing more shows here, look at the vault on a block explorer before you sign again.',
+    ));
   });

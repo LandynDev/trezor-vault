@@ -5,7 +5,7 @@ import { parseArgs } from 'node:util';
 import { hexToU8a } from '@polkadot/util';
 import {
   NETWORKS, PROXY_PRECOMPILE, PROXY_TYPE_ANY, accountOf, balanceOf, buildAsMulti, connect, createPureProxyData,
-  findOpenedCall, findPureCreated, hashOf, mirrorOf, multisigAddress, numberOf, pendingCalls, proxiesOf, proxyCallData, pureAddress,
+  eventsOf, findOpenedCall, findPureCreated, hashOf, mirrorOf, multisigAddress, numberOf, pendingCalls, proxiesOf, proxyCallData, pureAddress,
   raoToTao, ss58Of, taoToRao,
 } from './chain.mjs';
 import { importVault, loadVault, vaultFlags } from './config.mjs';
@@ -262,20 +262,20 @@ const failureText = (api, { section, method, data }) =>
   [words(section, method), ...data.flatMap((field) => (field.isErr ? errorText(api, field.asErr) : isDispatchError(field) ? errorText(api, field) : []))].join(' ');
 
 // Returns true when this signature executed the call.
-const reportMultisig = async (api, blockNumber, { controller, signer, callHash }) => {
-  const events = await (await api.at(await api.rpc.chain.getBlockHash(blockNumber))).query.system.events();
+const reportMultisig = async (api, receipt, { controller, signer, callHash }) => {
+  const events = await eventsOf(api, receipt);
   const mine = events.filter(({ event }) =>
     event.section === 'multisig' && event.data.multisig && accountOf(event.data.multisig) === controller &&
     event.data.approving?.eq(signer) && event.data.callHash.toHex() === callHash);
-  if (!mine.length) throw new Error(`no multisig event for ${controller} by ${signer} in block ${blockNumber}`);
+  if (!mine.length) throw new Error(`no multisig event for ${controller} by ${signer} in evm tx ${receipt.hash}`);
   const failed = mine.find(({ event }) => api.events.multisig.MultisigExecuted.is(event) && event.data.result.isErr);
   if (failed) throw new Error(`vault call executed but FAILED: ${errorText(api, failed.event.data.result.asErr)}`);
   // A failed inner call still yields MultisigExecuted Ok; an Err result or a utility failure event carries the error.
-  const failures = events.filter(({ phase, event }) =>
-    phase.eq(mine[0].phase) && (event.data.some((field) => field.isErr === true) || (event.section === 'utility' && UTILITY_FAILURES.includes(event.method))));
+  const failures = events.filter(({ event }) =>
+    event.data.some((field) => field.isErr === true) || (event.section === 'utility' && UTILITY_FAILURES.includes(event.method)));
   if (failures.length) throw new Error(`inner call FAILED: ${failures.map(({ event }) => failureText(api, event)).join('; ')}`);
   const executed = mine.some(({ event }) => api.events.multisig.MultisigExecuted.is(event));
-  if (executed) print('', 'result     Ok: the call was executed');
+  print('', executed ? 'result     Ok: the call was executed' : 'result     approved, NOT executed: another signer must approve');
   return executed;
 };
 
@@ -323,8 +323,8 @@ const signAsMulti = async (api, { from, signer, signers, threshold, reals, bytes
     ...callSummary,
   ].filter(Boolean).map(oneLine);
   const { receipt, after } = await showAndSend(api, { from, data: proxyCallData(signer, asMulti), summary });
-  const executed = await reportMultisig(after, receipt.blockNumber, { controller, signer, callHash });
-  return { executed, receipt, after, approvals: approvals + 1 };
+  const executed = await reportMultisig(after, receipt, { controller, signer, callHash });
+  return { executed, receipt, after };
 };
 
 // The node gives the numbers of the new account. Wrong numbers give an address that nobody controls.
@@ -353,7 +353,7 @@ const commands = {
     try {
       const summary = [`create trezor-signer (pure proxy, type Any, delay 0, index ${Number(opt.index)})`, `spawner mirror ${spawner}`];
       const { receipt, after } = await showAndSend(api, { from, data: createPureProxyData(Number(opt.index)), summary });
-      const pure = await findPureCreated(after, receipt.blockNumber, spawner, Number(opt.index));
+      const pure = await findPureCreated(after, receipt, spawner, Number(opt.index));
       await assertAnyDelegate(after, pure.pure, spawner);
       print('', 'RECORD THIS (needed to kill it later):');
       print(...JSON.stringify({ trezorSigner: pure.pure, spawner, h160: from, ...pure }, null, 2).split('\n'), ...proveOnExplorer(pure.pure, spawner));
@@ -411,7 +411,7 @@ const commands = {
       const { executed, receipt, after } = await signAsMulti(api, { from, signer, signers, threshold, reals, bytes, callSummary, mayOpen: true });
       if (kind !== 'create-vault') return;
       if (!executed) return print('', 'vault not created yet. After the last signer approves, look up the PureCreated event on a block explorer. Record its block height, extrinsic index and index. Then run: vault pure <multisig> <height> <extIndex> <index>');
-      const { pure: vault, ...created } = await findPureCreated(after, receipt.blockNumber, controller, Number(opt.index));
+      const { pure: vault, ...created } = await findPureCreated(after, receipt, controller, Number(opt.index));
       await assertAnyDelegate(after, vault, controller);
       print('', 'RECORD THIS (needed to kill it later):');
       print(...JSON.stringify({ vault, controller, ...created }, null, 2).split('\n'), ...proveOnExplorer(vault, controller));
@@ -450,8 +450,7 @@ const commands = {
         `source     ${opt.call ? '--call' : 'read from the chain'}: its hash equals the pending call hash (opened by ${opener})`,
         ...await describe(api, calls, { controller, vault, labels }),
       ];
-      const { executed, approvals } = await signAsMulti(api, { from, signer, signers, threshold, reals, bytes, callSummary });
-      if (!executed) print('', `approved, NOT executed: ${approvals}/${threshold} approvals. Another signer must approve.`);
+      await signAsMulti(api, { from, signer, signers, threshold, reals, bytes, callSummary });
     } finally {
       await api.disconnect();
     }

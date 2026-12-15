@@ -194,10 +194,10 @@ The new multisig removes the old one. This proves that the new one works before 
 | --- | --- |
 | `no pending calls` | Nothing is open. Check `vault info N`. |
 | `more than one pending call` | `vault approve N --hash <0x…>` |
-| `call data … not found on chain` | Opened without `--no-mev-shield`, opened too long ago, or opened by a Trezor signer. The account that opened it must cancel it. Then open it again with `vault-1`. |
+| `call data … not found on chain` | Opened without `--no-mev-shield`, opened too long ago, or opened by a Trezor signer. The account that opened it must cancel it. Then open it again with `vault-1`. This tool cannot cancel a call that the Trezor opened with `vault sign`: its deposit comes back when the call runs. |
 | `approved, NOT executed` | One more signer must approve |
-| `inner call FAILED: …SlippageTooHigh` | Price moved. Nothing moved. Open it again and approve faster. |
-| `inner call FAILED: …` | The call failed, so nothing moved. Read the error name. |
+| `inner call FAILED: …SlippageTooHigh` | The price moved, so this trade did not run. One trade: open it again and approve faster. A batch: see the next row. |
+| `inner call FAILED: …` | This call did not run. But in a batch, the calls before or after it can be done. Look at the vault on a block explorer before you open it again. |
 | `utility.BatchInterrupted` / `ItemFailed` | Part of a batch ran. Check `vault info N`. |
 | `must have exactly one proxy`, `is not an Any, delay 0 delegate`, `check FAILED` | Stop. Do not sign. Compare the addresses with your papers. |
 | `refusing: this tool cannot read the call with number …` | Only transfers, stake calls, delegate changes and batches of these can be signed. There is no way around this: only the node could say what another call does, and a node can lie. To add a call, add its layout to `pinned.mjs` from the chain source. |

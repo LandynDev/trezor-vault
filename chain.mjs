@@ -131,10 +131,18 @@ export const pureAddress = (spawner, { height, extIndex, index }) => {
   return encodeAddress(blake2AsU8a(u8aConcat(stringToU8a('modlpy/proxy____'), decodeAddress(spawner), little(height, 32), little(extIndex, 32), [PROXY_TYPE_ANY], little(index, 16)), 256), SS58);
 };
 
-// PureCreated is emitted in the block that included the EVM tx; height + ext index are needed to kill it later.
-export const findPureCreated = async (api, blockNumber, spawner, index) => {
-  const hash = await api.rpc.chain.getBlockHash(blockNumber);
-  const events = await (await api.at(hash)).query.system.events();
+// The events of one EVM transaction, not of the whole block.
+export const eventsOf = async (api, { blockNumber, hash }) => {
+  const events = await (await api.at(await api.rpc.chain.getBlockHash(blockNumber))).query.system.events();
+  const sent = events.find(({ event }) => event.section === 'ethereum' && event.method === 'Executed' && event.data.transactionHash.toHex() === hash.toLowerCase());
+  if (!sent) throw new Error(`evm tx ${hash} is not in block ${blockNumber}`);
+  return events.filter(({ phase }) => phase.eq(sent.phase));
+};
+
+// Height + ext index are needed to kill the new account later.
+export const findPureCreated = async (api, receipt, spawner, index) => {
+  const { blockNumber } = receipt;
+  const events = await eventsOf(api, receipt);
   const hit = events.find(
     ({ event }) =>
       api.events.proxy.PureCreated.is(event) &&
