@@ -1,7 +1,8 @@
 import { ApiPromise, WsProvider } from '@polkadot/api';
-import { u8aConcat, u8aToHex, stringToU8a, hexToU8a } from '@polkadot/util';
-import { blake2AsU8a, createKeyMulti, decodeAddress, encodeAddress, sortAddresses } from '@polkadot/util-crypto';
+import { bnToU8a, u8aConcat, u8aToHex, stringToU8a, hexToU8a } from '@polkadot/util';
+import { blake2AsHex, blake2AsU8a, createKeyMulti, decodeAddress, encodeAddress, sortAddresses } from '@polkadot/util-crypto';
 import { Interface } from 'ethers';
+import { encodeAsMulti, proxyTypeOf } from './pinned.mjs';
 
 export const NETWORKS = {
   test: { ws: 'wss://test.finney.opentensor.ai:443', rpc: 'https://test.chain.opentensor.ai', chainId: 945 },
@@ -29,7 +30,8 @@ export const toBytes32 = (ss58) => u8aToHex(decodeAddress(ss58));
 
 // User-supplied addresses must carry the chain's ss58 prefix; decodeAddress reports the mismatch.
 export const ss58Of = (address) => {
-  decodeAddress(address, false, SS58);
+  // Only the standard spelling: hex would also decode, and one account could then pass as two.
+  if (encodeAddress(decodeAddress(address, false, SS58), SS58) !== address) throw new Error(`${address} is not an ss58 address with prefix ${SS58}`);
   return address;
 };
 
@@ -52,145 +54,119 @@ export const raoToTao = (rao) => {
   return `${r / RAO}.${(r % RAO).toString().padStart(9, '0')}`;
 };
 
+// The node also says which type a value has, so it can send text in the place of a number.
+// Every value from the node goes through one of these before this tool uses or shows it.
+export const numberOf = (value) => {
+  if (!/^\d{1,39}$/.test(String(value))) throw new Error('refusing: the node sent something else in the place of a number');
+  return BigInt(String(value));
+};
+export const accountOf = (value) => {
+  if (!(value instanceof Uint8Array) || value.length !== 32) throw new Error('refusing: the node sent something else in the place of an account');
+  return encodeAddress(value, SS58);
+};
+const hashText = (value) => {
+  const text = value.toHex();
+  if (!/^0x[0-9a-f]{64}$/.test(text)) throw new Error('refusing: the node sent something else in the place of a hash');
+  return text;
+};
+const openCall = (op) => ({
+  height: Number(numberOf(op.when.height)), index: Number(numberOf(op.when.index)), depositor: accountOf(op.depositor), approvals: [...op.approvals].map(accountOf),
+});
+
+// Free and reserved balance, in rao.
+export const balanceOf = async (api, account) => {
+  const { data } = await api.query.system.account(account);
+  return { free: numberOf(data.free), reserved: numberOf(data.reserved) };
+};
+
 // isAny: full control with no delay.
 export const proxiesOf = async (api, account) => {
   const [proxies] = await api.query.proxy.proxies(account);
   return proxies.map((p) => ({
-    delegate: encodeAddress(p.delegate, SS58),
-    type: p.proxyType.toString(),
-    delay: p.delay.toNumber(),
-    isAny: p.proxyType.index === PROXY_TYPE_ANY && p.delay.isZero(),
+    delegate: accountOf(p.delegate),
+    type: proxyTypeOf(Number(numberOf(p.proxyType.index))),
+    delay: Number(numberOf(p.delay)),
+    isAny: p.proxyType.index === PROXY_TYPE_ANY && numberOf(p.delay) === 0n,
   }));
 };
 
 export const pendingCalls = async (api, multisig) =>
-  (await api.query.multisig.multisigs.entries(multisig)).map(([key, op]) => ({ callHash: key.args[1].toHex(), op: op.unwrap() }));
+  (await api.query.multisig.multisigs.entries(multisig)).map(([key, op]) => ({ callHash: hashText(key.args[1]), op: openCall(op.unwrap()) }));
 
 export const pendingMultisig = async (api, multisig, callHash) => {
   const entry = await api.query.multisig.multisigs(multisig, callHash);
-  return entry.isSome ? entry.unwrap() : null;
+  return entry.isSome ? openCall(entry.unwrap()) : null;
 };
+
+export const hashOf = (bytes) => blake2AsHex(bytes, 256);
 
 // Builds as_multi for `signer`: opens when nothing is pending, else approves (and executes at threshold).
-export const buildAsMulti = async (api, { signers, threshold, signer, call }) => {
+export const buildAsMulti = async (api, { signers, threshold, signer, bytes }) => {
   const multisig = multisigAddress(signers, threshold);
-  const callHash = call.method.hash.toHex();
+  const callHash = hashOf(bytes);
   const pending = await pendingMultisig(api, multisig, callHash);
-  if (pending && pending.approvals.some((a) => a.eq(decodeAddress(signer))))
+  if (pending && pending.approvals.includes(signer))
     throw new Error(`${signer} already approved ${callHash}`);
-  const { weight } = await call.paymentInfo(multisig);
-  const timepoint = pending ? { height: pending.when.height, index: pending.when.index } : null;
-  const asMulti = api.tx.multisig.asMulti(threshold, otherSignatories(signers, signer), timepoint, call.method, weight);
-  return { callHash, pending, asMulti };
+  const call = api.tx(api.createType('Call', bytes));
+  const info = await call.paymentInfo(multisig);
+  const weight = { refTime: info.weight.refTime.toBn(), proofSize: info.weight.proofSize.toBn() };
+  const when = pending ? { height: pending.height, index: pending.index } : null;
+  const others = otherSignatories(signers, signer);
+  const node = api.tx.multisig.asMulti(threshold, others, when, call.method, weight).method.toU8a();
+  return { callHash, pending, asMulti: encodeAsMulti({ threshold, others, when, bytes, weight, node }) };
 };
 
-export const proxyCallData = (real, call) =>
-  proxyAbi.encodeFunctionData('proxyCall', [toBytes32(real), [], Array.from(call.method.toU8a())]);
+export const proxyCallData = (real, bytes) =>
+  proxyAbi.encodeFunctionData('proxyCall', [toBytes32(real), [], Array.from(bytes)]);
 
 export const createPureProxyData = (index) =>
   proxyAbi.encodeFunctionData('createPureProxy', [PROXY_TYPE_ANY, 0, index]);
 
-// PureCreated is emitted in the block that included the EVM tx; height + ext index are needed to kill it later.
-export const findPureCreated = async (api, blockNumber, spawner, index) => {
-  const hash = await api.rpc.chain.getBlockHash(blockNumber);
-  const events = await (await api.at(hash)).query.system.events();
+// The address of a pure proxy (type Any), computed as the chain does. An account that comes out of this has no key.
+export const pureAddress = (spawner, { height, extIndex, index }) => {
+  const little = (n, bitLength) => {
+    if (!Number.isInteger(n) || n < 0 || n >= 2 ** bitLength) throw new Error(`invalid number: ${n}`);
+    return bnToU8a(n, { bitLength, isLe: true });
+  };
+  return encodeAddress(blake2AsU8a(u8aConcat(stringToU8a('modlpy/proxy____'), decodeAddress(spawner), little(height, 32), little(extIndex, 32), [PROXY_TYPE_ANY], little(index, 16)), 256), SS58);
+};
+
+// The events of one EVM transaction, not of the whole block.
+export const eventsOf = async (api, { blockNumber, hash }) => {
+  const events = await (await api.at(await api.rpc.chain.getBlockHash(blockNumber))).query.system.events();
+  const sent = events.find(({ event }) => event.section === 'ethereum' && event.method === 'Executed' && event.data.transactionHash.toHex() === hash.toLowerCase());
+  if (!sent) throw new Error(`evm tx ${hash} is not in block ${blockNumber}`);
+  return events.filter(({ phase }) => phase.eq(sent.phase));
+};
+
+// Height + ext index are needed to kill the new account later.
+export const findPureCreated = async (api, receipt, spawner, index) => {
+  const { blockNumber } = receipt;
+  const events = await eventsOf(api, receipt);
   const hit = events.find(
     ({ event }) =>
       api.events.proxy.PureCreated.is(event) &&
-      encodeAddress(event.data.who, SS58) === spawner &&
+      accountOf(event.data.who) === spawner &&
       event.data.proxyType.index === PROXY_TYPE_ANY &&
       event.data.disambiguationIndex.toNumber() === index,
   );
   if (!hit) throw new Error(`no PureCreated(Any, index ${index}) for ${spawner} in block ${blockNumber}`);
-  return {
-    pure: encodeAddress(hit.event.data.pure, SS58),
-    height: Number(blockNumber),
-    extIndex: hit.phase.asApplyExtrinsic.toNumber(),
-    index: hit.event.data.disambiguationIndex.toNumber(),
-  };
+  const created = { height: Number(blockNumber), extIndex: Number(numberOf(hit.phase.asApplyExtrinsic)), index };
+  const pure = accountOf(hit.event.data.pure);
+  if (pure !== pureAddress(spawner, created)) throw new Error(`refusing: the node gives ${pure} as the new account, but that is not the address that the chain makes. Do not use it and send nothing to it. The node lies, or the chain changed`);
+  return { pure, ...created };
 };
 
-const isCall = (value) => value?.callIndex instanceof Uint8Array && !!value.section;
-const isAccount = (value) => value instanceof Uint8Array && value.length === 32 && value.toRawType?.() === 'AccountId';
-
-const plain = (value) => {
-  const json = value.toJSON();
-  return typeof json === 'string' && json ? json : JSON.stringify(json);
-};
-
-// Renders a value in full, by type. Reports every account id and every call inside it.
-const render = (value, found, label) => {
-  const all = (items) => items.map((item) => render(item, found, label)).join(', ');
-  if (isCall(value)) return found.calls.push(value) && '<call below>';
-  if (isAccount(value)) {
-    const address = encodeAddress(value, SS58);
-    found.addresses.push(address);
-    return label(address);
-  }
-  // Enum first: a variant with no payload also reports isNone.
-  if (typeof value.type === 'string' && typeof value.index === 'number' && value.value?.toRawType) {
-    if (value.type === 'Id' && isAccount(value.value)) return render(value.value, found, label);
-    return value.isBasic || value.value.toRawType() === 'Null' ? value.type : `${value.type}(${render(value.value, found, label)})`;
-  }
-  if (value.isNone === true) return 'null';
-  // Option, Compact and decoded wrappers hold one value.
-  if (typeof value.unwrap === 'function' && value.isDecoded !== false) return render(value.unwrap(), found, label);
-  if (value instanceof Map) return `{${[...value].map(([key, item]) => `${typeof key === 'string' ? key : render(key, found, label)}: ${render(item, found, label)}`).join(', ')}}`;
-  if (value instanceof Set || Array.isArray(value)) return `[${all([...value])}]`;
-  return plain(value);
-};
-
-// args: one entry per argument that is not purely calls, shown in full. calls: every call nested in the arguments.
-// Balances show as 9-decimal units and raw.
-export const callParts = (call, label = (address) => address) => {
-  const calls = [];
-  // Root (netuid 0) stake is TAO. The limit price of a swap or move is an alpha ratio: shown raw.
-  const fromRoot = call.args.some((arg, i) => /^(origin)?netuid$/i.test(call.meta.args[i].name) && arg.toString() === '0');
-  const hasRatioLimit = /^(swap|move)Stake/.test(call.method);
-  const args = call.args.flatMap((arg, i) => {
-    const { name, type, typeName } = call.meta.args[i];
-    const hint = `${typeName} ${name}`;
-    const found = { calls, addresses: [] };
-    const isRatio = hasRatioLimit && name.eq('limitPrice');
-    const isBalance = !isRatio && /^(Compact<)?u(64|128)>?$/.test(type.toString()) && /balance|currency|amount|value|price/i.test(hint);
-    const text = isBalance
-      ? `${raoToTao(arg.toString())} ${/alpha|unstaked/i.test(hint) && !fromRoot ? 'alpha' : 'TAO'} (${arg.toString()} rao)`
-      : render(arg, found, label);
-    const onlyCalls = isCall(arg) || (Array.isArray(arg) && arg.length > 0 && arg.every(isCall));
-    return onlyCalls ? [] : [{ name: name.toString(), text, addresses: found.addresses }];
-  });
-  return { args, calls };
-};
-
-export const callName = (call) => `${call.section}.${call.method}`;
-
-// The account a proxy.proxy call runs its inner call as; null when it is not a plain account id.
-const realOf = (call) => (call.args[0].type === 'Id' ? encodeAddress(call.args[0].value, SS58) : null);
-
-const KEEPS_ORIGIN = ['utility.batch', 'utility.batchAll', 'utility.forceBatch'];
-
-// The call, then every call nested in it, each with its depth and the account it runs as.
-// origin is null when this tool cannot tell. real is set on proxy.proxy only.
-export function* callTree(call, origin = null, depth = 0) {
-  const isProxy = callName(call) === 'proxy.proxy';
-  const real = isProxy ? realOf(call) : undefined;
-  yield { call, origin, depth, real };
-  const inner = isProxy ? real : KEEPS_ORIGIN.includes(callName(call)) ? origin : null;
-  for (const child of callParts(call).calls) yield* callTree(child, inner, depth + 1);
-}
-
-// The pending entry stores only the call hash; the opener's as_multi extrinsic carries the full call.
-export const findOpenedCall = async (api, when, callHash) => {
+// The pending entry stores only the call hash; the opener's as_multi extrinsic carries the full call. Returns its bytes.
+export const findOpenedCall = async (api, { height, index }, callHash) => {
   let block;
   try {
-    ({ block } = await api.rpc.chain.getBlock(await api.rpc.chain.getBlockHash(when.height)));
+    ({ block } = await api.rpc.chain.getBlock(await api.rpc.chain.getBlockHash(height)));
   } catch {
     return null; // The node no longer keeps that block.
   }
-  const opener = block.extrinsics[when.index.toNumber()];
-  for (const { call } of opener ? callTree(opener.method) : [])
-    if (api.tx.multisig.asMulti.is(call) && call.args[3].hash.toHex() === callHash) return call.args[3];
-  return null;
+  const opener = block.extrinsics[index];
+  if (!opener || !api.tx.multisig.asMulti.is(opener.method)) return null;
+  const bytes = opener.method.args[3].toU8a();
+  return hashOf(bytes) === callHash ? bytes : null;
 };
-
-export const describeCall = (call) => JSON.stringify(call.method.toHuman(), null, 2);
